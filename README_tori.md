@@ -88,18 +88,33 @@ The axis tori (one angle) keep the tune crossings q Q_a = p, q <= 40, in `march_
   delta = 0), simplifies big lines for tracking, tracks on the GPU `device` (nvidia-smi numbering), finds the closed
   orbit and an exactly symplectic normalizing matrix W from the one-turn matrix. Coordinates in beam sigmas of the
   normalized emittance `nemitt`; `nemitt=None`: unit coordinates (the Hénon lines). `start`: the observation point.
-- `launch_tori(the_map, n_tori, n_frequencies, max_jx, max_jy=0, layout='diagonal'|'fan'|'grid', n_rays=7)`:
+- `launch_tori(the_map, n_tori, n_frequencies, max_jx, max_jy=0, layout='diagonal'|'fan'|'grid', n_rays=7, limit=0.5)`:
   initial conditions equally spaced in r = sqrt(2J) along rays from the origin; `fan`: n_rays rays from the x axis
   (phi = 0) to the y axis (phi = 90 deg), ending on the ellipse (R_x cos phi, R_y sin phi). Tori on an axis are
-  lower-dimensional (x tori, J_y = 0, or y tori). Each torus: Newton from the circle (map, FFT, least squares) on
-  `n_frequencies` angles per plane (odd). Returns a dict (`np.savez`-able): J, r, ray, phi, Q, spectra
-  c[torus, plane, m_x, m_y], residual, converged, angles.
-- Newton settings follow the round-off of the map: at double-precision round-off (Hénon) tolerance 3e-15; a tracked
-  lattice 5e-12 sigma, chord jacobian, resonance filter 1e-5. A torus not converged is solved once more on twice the
-  angles with 40 Newton steps (`launch.RETRY`; `launch.retry(the_map, result)` on a saved result) and keeps its best
-  attempt.
-- `tori_functions/newton.py`: the solver of `final_tori_foliation/foliation.py` (GPU only, without the fit); a torus with a lost
-  particle stops alone.
+  lower-dimensional (x tori, J_y = 0, or y tori). Every torus starts from the circle of its actions; harmonics
+  |m| <= B = n_frequencies // 2 (odd n_frequencies), on N = 3 B + 1 angles per plane. Returns a dict (`np.savez`-able):
+  J, r, ray, phi, Q, spectra c[torus, plane, m_x, m_y], converged, last_step_um, steps, residual, angles, seconds,
+  map_points. `residual` of a converged torus is its error before the last step (not tracked again): about that step.
+- `tori_at(the_map, J, n_frequencies, limit=0.5)`: the tori at given actions J (tori, 2), e.g. one torus. They have no
+  neighbours: the twist comes from the map by central differences (2 more map calls per plane and Newton step).
+- **Stop rule.** A torus is converged when a Newton step moves it by less than `limit` micrometres (largest
+  sqrt(dx^2 + dy^2) over the angles, in the physical coordinates of the line). For the Hénon lines (`nemitt=None`) the
+  unit coordinates count as metres: the examples use `limit=1e-6` (a step of 1e-12).
+- **The solver** (`solve.py`: the loop and every map call; `newton_step.py`: one step; `fourier.py`: the FFT operations
+  on the angles). A torus K(theta) with tunes Q is invariant when M(K(theta)) = K(theta + 2 pi Q). Each step writes the
+  correction in the frame of the torus, L = dK/dtheta and N = J L (L^T L)^-1, and solves it harmonic by harmonic with
+  the divisor 1 - e^{2 pi i m.Q}. The twist (how the tunes change with the actions) comes from the neighbouring tori
+  of the layout: no extra map call. All tori of a group are solved together; a step needs one map call per torus.
+- **Resonances.** The harmonics with |1 - e^{2 pi i m.Q}| below a threshold are not corrected (`launch.RESONANCE`):
+  1e-5 on a tracked lattice, 1e-3 on a map exact to round-off (`RESONANCE_ROUNDOFF`, the Hénon lines). With 1e-8 on
+  4D Hénon 55 of 1000 tori near high-order lines do not converge; with 1e-3 996 do, and the resonant harmonics of the
+  lines are less accurate (relative power up to 1e-11 instead of 1e-24).
+- **Axis tori** (one angle): the plane at rest is corrected as a rotation by its linear tune, so it converges linearly
+  rather than quadratically; y tori are solved as x tori of the map with x and y exchanged.
+- **Not converged.** A torus that loses a particle, or whose error grows larger than the torus itself (Newton
+  diverged; Hénon loses no particle), stops and keeps its last torus. The tori not converged start once more from the
+  nearest converged torus; those that still fail stay `converged = False` (red crosses). Tunes outside [-1, 2] or a
+  non-finite spectrum are stored as NaN.
 
 Examples: the `# %%` scripts of `examples/`, see `README.md`; outputs in `results/` (not in git).
 Only the 0 A LHC line is in git: the other currents come from it with `lattices/lhc/set_octupoles.py`.

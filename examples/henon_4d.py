@@ -19,11 +19,12 @@ the_map = load(f'../lattices/henon/{NAME}.json', device=DEVICE, nemitt=None)
 RAYS = 50
 TORI_PER_RAY = 20
 MAX_R = .15                         # largest amplitude r = sqrt(2 J) per plane
-ANGLES = 81                         # angles per plane (odd)
+HARMONICS = 81                      # harmonics per plane (odd): |m| <= 40, on 3 x 40 + 1 angles
+LIMIT = 1e-6                        # converged: a Newton step moves the torus by less than this [um]; the Henon coordinates count as m: 1e-12
 
 # %% Retrieve the invariant tori and save them
 J = MAX_R**2/2
-result = launch_tori(the_map, TORI_PER_RAY, ANGLES, max_jx=J, max_jy=J, layout='fan', n_rays=RAYS)
+result = launch_tori(the_map, TORI_PER_RAY, HARMONICS, max_jx=J, max_jy=J, layout='fan', n_rays=RAYS, limit=LIMIT)
 np.savez(OUT/'tori.npz', **result)
 print(f'{result["converged"].sum()}/{len(result["r"])} converged, {result["seconds"]:.0f} s')
 

@@ -159,5 +159,6 @@ def load(path, device=2, nemitt=2.5e-6, start=None, log=print):
         A = derivative(mapping, U, STEP, 2)
         return [[A[i, k].reshape(shape) for k in range(4)] for i in range(4)]
 
-    info = dict(line=Path(path).name, start=start, nemitt=nemitt, closed_orbit=co.tolist(), W=W.tolist())
+    info = dict(line=Path(path).name, start=start, nemitt=nemitt, scale=float(scale), closed_orbit=co.tolist(),
+                W=W.tolist())             # x [m] = scale * W @ (normalized coordinates) + closed orbit
     return SimpleNamespace(one_turn=one_turn, jacobian=jacobian, tunes=tunes, noise=noise, device=device, info=info)

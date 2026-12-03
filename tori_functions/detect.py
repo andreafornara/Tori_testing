@@ -127,6 +127,8 @@ def linear_power(c):
 
 def power(result, i, harmonics):
     """The resonant power and the noise power of the tori i, both over the linear power: harmonics {(a, m_x, m_y): w}."""
+    if not len(i):                                                          # a line named only by failed tori
+        return np.zeros(0), np.zeros(0)
     c, Q = result['c'][i], result['Q'][i]
     (Bx, By), _ = grid(c)
     eps = floor(c)                                                          # the error left in every entry

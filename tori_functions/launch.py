@@ -1,6 +1,7 @@
 """Single invariant tori of a map, launched from circles, and their spectra. No foliation: every torus on its own.
 
-    result = launch_tori(the_map, n_tori, n_frequencies, max_jx, max_jy=0., layout='diagonal', n_rays=7)
+    result = launch_tori(the_map, n_tori, n_frequencies, max_jx, max_jy=0., layout='diagonal', n_rays=7, limit=0.5)
+    result = tori_at(the_map, J, n_frequencies, limit=0.5)         the tori at given actions J (tori, 2), e.g. one
 
 The tori start from the circles of the linear map, at amplitudes r_a = sqrt(2 J_a) equally spaced along rays from
 the origin (0 excluded), up to R_a = sqrt(2 max_J_a):
@@ -8,10 +9,17 @@ the origin (0 excluded), up to R_a = sqrt(2 max_J_a):
     'fan'       n_rays rays from the x axis (phi = 0) to the y axis (phi = 90 deg), n_tori tori per ray, up to the
                 ellipse (R_x cos phi, R_y sin phi)
     'grid'      n_tori x n_tori tori (r_x, r_y); its diagonal is a ray
-A torus on an axis (J_y = 0, or J_x = 0) has one angle. Every torus is solved by Newton (newton.py) on n_frequencies
-angles per plane (odd); its spectrum is c[a, B_x + m_x, B_y + m_y] of z_a = x_a - i px_a, |m| <= B = n_frequencies // 2.
-A torus that does not converge is solved once more (retry: more angles and Newton steps) and keeps its best attempt,
-the one with the lowest residual; it stays converged = False (the figures cross it in red).
+Every torus is solved by the Newton of solve.py (newton_step.py, fourier.py), all tori of a group in one batch. The
+twist comes from the neighbouring tori of the layout; tori_at has no neighbours and takes it from the map instead.
+The groups:
+    two_angles  J_x > 0 and J_y > 0, on N x N angles
+    x_axis      J_y = 0: one angle, y at rest, on N angles
+    y_axis      J_x = 0: one angle, solved as an x_axis torus of the map with the planes x and y exchanged
+Its spectrum is c[a, B_x + m_x, B_y + m_y] of z_a = x_a - i px_a, |m| <= B = n_frequencies // 2; the grid has
+N = 3 B + 1 angles per plane (harmonics beyond B are cut at every step). A torus is converged when a Newton step moves
+it by less than `limit` micrometres (sqrt(dx^2 + dy^2), largest over the angles). The tori not converged start once
+more from the nearest converged torus (retry); a torus that still does not converge keeps its last torus and stays
+converged = False (the figures cross it in red).
 
 A torus that does not converge tells which resonance stopped it (record): the map is applied once to the torus, and the
 error of every harmonic, divided by its small divisor, is the largest on the harmonics linear harmonic +- n of a line
@@ -20,26 +28,34 @@ n.Q = p.
 import time
 from math import gcd
 import numpy as np
-from . import newton
+from . import solve
+from .fourier import coefficients
+from .newton_step import set_actions_and_origins
 
-AT_ROUNDOFF = dict(tolerance=3e-15)                 # a map exact to double precision (the Hénon lines)
-TRACKED = dict(tolerance=5e-12, chord=True, resonance=1e-5, steps=10, circle_tunes=True)    # a tracked lattice
-CHUNK = 500                     # tori per Newton call
-RETRY = (2, 40)                 # the retry: 2 x the angles, 40 Newton steps
+RESONANCE = 1e-5                # harmonics with |1 - e^{2 pi i m.Q}| below this are not corrected (tracked lattice)
+RESONANCE_ROUNDOFF = 1e-3       # the same for a map exact to double precision (the Henon lines): with 1e-8 the tori
+                                # near high-order lines (4D) do not converge; 1e-3 leaves their resonant harmonics
+                                # less accurate (relative power up to 1e-11)
+STEPS = 60                      # most Newton steps
 
 
-def launch_tori(the_map, n_tori, n_frequencies, max_jx, max_jy=0., layout='diagonal', n_rays=7, log=print):
+def launch_tori(the_map, n_tori, n_frequencies, max_jx, max_jy=0., layout='diagonal', n_rays=7, limit=.5, log=print):
     """The tori and their spectra, a dict of arrays (np.savez(path, **result)):
         J, r      (tori, 2) actions and amplitudes sqrt(2J) (sigma)
         ray, phi  (tori,) the ray of every torus (-1: none, grid) and its angle atan(r_y / r_x) in degrees
         Q         (tori, 2) tunes (NaN for a plane at rest)
         c         (tori, 2, 2B_x+1, 2B_y+1) spectra of z_x and z_y; band = (B_x, B_y)
-        residual  (tori,) the largest Newton residual; converged: below 100 x the tolerance
-        angles    (tori,) the angles per plane of the solution kept; seconds: the time taken
-    and, for the tori not converged: first_* (the attempt before the retry), failed, error, lost, failed_line, distance (see
-    record)."""
+        converged (tori,) the last Newton step moved the torus by less than limit [um]
+        last_step_um, steps   the size of that last step [um] and the number of steps
+        residual  (tori,) the largest invariance error |M(K) - K(theta + 2 pi Q)| over the angles (map units); for a
+                  converged torus the error before its last step (not tracked again), so about the size of that step
+        angles    angles per plane of the grid; seconds: the time taken; map_points: the points tracked
+    and, for the tori not converged: failed, error, lost, failed_line, distance (see record).
+
+    limit [um]: the coordinates of a line without emittance (nemitt=None, the Henon lines) count as metres,
+    1 um = 1e-6."""
     assert n_frequencies % 2 == 1, 'n_frequencies must be odd'
-    # The amplitudes of the tori
+    # The amplitudes of the tori, on a lattice of rows x columns: torus = row * columns + column
     R = np.sqrt(2*np.array([max_jx, max_jy], dtype=float))
     s = np.arange(1, n_tori+1)/n_tori
     if layout == 'fan':
@@ -48,65 +64,194 @@ def launch_tori(the_map, n_tori, n_frequencies, max_jx, max_jy=0., layout='diago
         end[0, 1], end[-1, 0] = 0, 0                                       # the axes exactly
         r = (s[None, :, None]*end[:, None, :]).reshape(-1, 2)
         ray = np.repeat(np.arange(n_rays), n_tori)
+        rows, columns = n_rays, n_tori                                     # a row is a ray
     elif layout == 'grid':
         r = np.stack(np.meshgrid(s*R[0], s*R[1], indexing='ij'), axis=-1).reshape(-1, 2)
         ray = np.where(np.arange(n_tori**2) % (n_tori+1) == 0, 0, -1)    # the diagonal i = j
+        rows, columns = n_tori, n_tori
     else:
         r, ray = s[:, None]*R, np.zeros(n_tori, int)
+        rows, columns = 1, n_tori
+    return solved(the_map, r, ray, layout, n_frequencies//2, lattice_pairs(rows, columns), limit, log)
+
+
+def tori_at(the_map, J, n_frequencies, limit=.5, log=print):
+    """The tori at the actions J (tori, 2), any number of them (one torus: J = [[Jx, Jy]]), and their spectra: the same
+    dict as launch_tori, with layout 'points' and ray = -1. The tori are not neighbours of each other: the twist of
+    every torus comes from the map, by finite differences (solve.map_twist, 2 to 4 more map calls per point and step)."""
+    assert n_frequencies % 2 == 1, 'n_frequencies must be odd'
+    r = np.sqrt(2*np.atleast_2d(np.asarray(J, dtype=float)))
+    return solved(the_map, r, np.full(len(r), -1), 'points', n_frequencies//2, None, limit, log)
+
+
+def solved(the_map, r, ray, layout, B, pairs, limit, log):
+    """The result of launch_tori and tori_at: the tori of amplitudes r (tori, 2), group by group (two_angles, x_axis,
+    y_axis), harmonics up to B. pairs: the neighbours on the lattice of the layout, None for none."""
     J = r*r/2
-    B = [n_frequencies//2 if R[a] > 0 else 0 for a in range(2)]          # no angle in a plane: only m = 0
-    settings = AT_ROUNDOFF if the_map.noise < 1e-14 else TRACKED
+    band = [B if np.any(r[:, a] > 0) else 0 for a in range(2)]          # no angle in a plane: only m = 0
     result = dict(J=J, r=r, ray=ray, phi=np.degrees(np.arctan2(r[:, 1], r[:, 0])), Q=np.full((len(J), 2), np.nan),
-                  c=np.zeros((len(J), 2, 2*B[0]+1, 2*B[1]+1), complex), residual=np.full(len(J), np.inf),
-                  band=np.array(B), angles=np.full(len(J), n_frequencies), layout=layout,
-                  tolerance=settings['tolerance'], noise=the_map.noise, tunes0=the_map.tunes, line=the_map.info['line'],
-                  unit='sigma' if the_map.info['nemitt'] else '')
-    # All the tori, then the retry of the ones not converged
-    newton.use_gpu(the_map.device)
+                  c=np.zeros((len(J), 2, 2*band[0]+1, 2*band[1]+1), complex), residual=np.full(len(J), np.inf),
+                  converged=np.zeros(len(J), bool), last_step_um=np.full(len(J), np.nan), steps=np.zeros(len(J), int),
+                  band=np.array(band), angles=3*B+1, layout=layout, limit_um=limit, noise=the_map.noise,
+                  tunes0=the_map.tunes, line=the_map.info['line'], unit='sigma' if the_map.info['nemitt'] else '')
+    solve.use_gpu(the_map.device)
     clock = time.perf_counter()
-    solve(the_map, result, np.arange(len(J)), n_frequencies, settings)
+    groups = dict(two_angles=np.flatnonzero((J[:, 0] > 0) & (J[:, 1] > 0)),
+                  x_axis=np.flatnonzero((J[:, 0] > 0) & (J[:, 1] == 0)),
+                  y_axis=np.flatnonzero((J[:, 0] == 0) & (J[:, 1] > 0)))
+    points = 0
+    for name, g in groups.items():
+        if len(g):
+            points += solve_group(the_map, result, name, g, pairs, B, limit, log)
     result['seconds'] = time.perf_counter()-clock
-    retry(the_map, result, log)
-    log(f'{len(J)} tori ({result["converged"].sum()} converged) on {n_frequencies} angles per plane in '
-        f'{result["seconds"]:.0f} s')
+    result['map_points'] = points
+    log(f'{len(J)} tori ({result["converged"].sum()} converged) on {3*B+1} angles per plane in '
+        f'{result["seconds"]:.0f} s, {points/1e6:.1f} M map points')
     clock = time.perf_counter()
     record(the_map, result)
     result['record_seconds'] = time.perf_counter()-clock
     return result
 
 
-def solve(the_map, result, tori, points, settings):
-    """Solve the tori `tori` from their circles on `points` angles per plane, CHUNK at a time; a torus keeps the new
-    solution only if its residual is lower than the one stored."""
-    for part in np.array_split(tori, max(1, int(np.ceil(len(tori)/CHUNK)))):
-        c, Q, residual = newton.spectra(the_map.one_turn, the_map.jacobian, result['J'][part], points, result['band'],
-                                        **settings)
-        stored = result['residual'][part]
-        better = (residual < stored) | ~np.isfinite(stored)     # a torus with lost particles is kept too (better than none)
-        k = part[better]
-        result['c'][k], result['Q'][k], result['residual'][k], result['angles'][k] = \
-            c[better], Q[better], residual[better], points
+def lattice_pairs(rows, columns):
+    """The neighbours of the tori on a lattice rows x columns (torus = row * columns + column), shape (tori, 2, 2):
+    pairs[t, 0] = (minus, plus) along the row (column -+ 1), pairs[t, 1] along the column (row -+ 1).
+    A torus at an end uses itself. In a fan a row is a ray."""
+    t = np.arange(rows*columns)
+    row, column = t//columns, t % columns
+    pairs = np.empty((rows*columns, 2, 2), int)
+    pairs[:, 0, 0] = np.where(column > 0, t-1, t)
+    pairs[:, 0, 1] = np.where(column < columns-1, t+1, t)
+    pairs[:, 1, 0] = np.where(row > 0, t-columns, t)
+    pairs[:, 1, 1] = np.where(row < rows-1, t+columns, t)
+    return pairs
 
 
-def retry(the_map, result, log=print):
-    """The tori of a result that did not converge, solved once more on RETRY[0] x the angles with RETRY[1] Newton
-    steps; each keeps its best attempt. The result is updated in place (also a result already saved)."""
-    newton.use_gpu(the_map.device)
-    settings = AT_ROUNDOFF if the_map.noise < 1e-14 else TRACKED
-    n_frequencies = 2*int(np.max(result['band']))+1
-    result.setdefault('angles', np.full(len(result['J']), n_frequencies))     # saved before the retry existed
-    clock = time.perf_counter()
-    left = np.flatnonzero(~(result['residual'] < 100*settings['tolerance']))
-    result.update(first_tori=left, first_c=result['c'][left].copy(), first_Q=result['Q'][left].copy(),
-                  first_residual=result['residual'][left].copy())
-    if len(left):
-        points = int(n_frequencies*RETRY[0])//2*2+1                                # odd
-        solve(the_map, result, left, points, dict(settings, steps=RETRY[1]))
-        log(f'{len(left)} tori not converged, again on {points} angles and {RETRY[1]} Newton steps: '
-            f'{np.sum(result["residual"][left] < 100*settings["tolerance"])} converged')
-    result['converged'] = result['residual'] < 100*settings['tolerance']
-    result['seconds'] = float(result['seconds'])+time.perf_counter()-clock
-    return result
+def group_pairs(pairs, g):
+    """The neighbours pairs[g], numbered inside the group g (0 ... len(g) - 1). A neighbour outside the group is
+    replaced by the torus itself."""
+    position = np.full(len(pairs), -1)
+    position[g] = np.arange(len(g))
+    local = position[pairs[g]]                                  # (len(g), 2, 2), -1 outside the group
+    itself = np.arange(len(g)).reshape(-1, 1, 1)
+    return np.where(local >= 0, local, itself)
+
+
+def action_pairs(Jx):
+    """The neighbours of tori with one angle, shape (tori, 2, 2): the previous and the next torus in Jx. The second
+    direction is the torus itself (only the twist along Jx is used)."""
+    order = np.argsort(Jx)                                      # order[k]: the torus at place k
+    place = np.argsort(order)                                   # place[t]: the place of torus t
+    pairs = lattice_pairs(1, len(Jx))                           # neighbours of the places
+    return order[pairs[place]]
+
+
+def swap(K):
+    """The planes x and y exchanged: coordinates (y, py, x, px)."""
+    return K[:, [2, 3, 0, 1]]
+
+
+def solve_group(the_map, result, name, g, pairs, B, limit, log):
+    """Solve the tori g of one group (two_angles, x_axis or y_axis), retry the ones not converged, and fill the result.
+    pairs: the neighbours of all tori (None: the twist from the map). Returns the number of map points used."""
+    cp = solve.np
+    N = 3*B+1                                                   # angles per plane
+    J = result['J'][g]
+    if name == 'y_axis':                                        # an x axis torus of the swapped map
+        J = np.ascontiguousarray(J[:, ::-1])
+    W = np.array(the_map.info['W'])
+    xy = cp.asarray(1e6*the_map.info['scale']*W[[0, 2]])       # (x, y) [um] of the normalized coordinates
+
+    def one_turn(K):
+        """M(K), K (tori, 4, Nx, Ny)."""
+        if name == 'y_axis':
+            x, px, y, py = swap(K).transpose(1, 0, 2, 3)
+            return swap(cp.stack(the_map.one_turn(x, px, y, py), axis=1))
+        return cp.stack(the_map.one_turn(K[:, 0], K[:, 1], K[:, 2], K[:, 3]), axis=1)
+
+    def micrometres(dK):
+        """The largest sqrt(dx^2 + dy^2) [um] over the angles, per torus."""
+        if name == 'y_axis':
+            dK = swap(dK)
+        d = cp.tensordot(xy, dK, axes=([1], [1]))               # (2, tori, Nx, Ny)
+        return cp.max(cp.hypot(d[0], d[1]).reshape(len(dK), -1), axis=1)
+
+    # start: the circles and their tunes; with one angle the y plane at rest keeps its linear tune
+    Ny = N if name == 'two_angles' else 1
+    K0 = solve.circle(cp.asarray(J), N, Ny)
+    Q0 = solve.circle_tunes(one_turn, K0)
+    if Ny == 1:
+        Q0[:, 1] = the_map.tunes[0] if name == 'y_axis' else the_map.tunes[1]
+    if pairs is None:                                           # no neighbours: the twist from the map
+        local = None
+    elif name == 'two_angles':
+        local = cp.asarray(group_pairs(pairs, g))
+    else:                                                       # one angle: the neighbours in Jx
+        local = cp.asarray(action_pairs(J[:, 0]))
+    resonance = RESONANCE_ROUNDOFF if the_map.noise < 1e-14 else RESONANCE
+
+    def run(start, E=None, frozen=None):
+        return solve.solve(one_turn, cp.asarray(J), N, B, local, micrometres, limit, resonance=resonance,
+                           steps=STEPS, start=start, E=E, frozen=frozen)
+
+    K, Q, E, converged, last, steps, points = run((K0, Q0))
+    points += len(J)*N*Ny                                       # the circle tunes
+
+    # retry: the tori not converged once more, from the nearest converged torus (actions set again); the converged
+    # ones frozen, neighbours for the twist
+    ok = solve.to_host(converged)
+    failed = np.flatnonzero(~ok)
+    if len(failed) and ok.any():
+        good = np.flatnonzero(ok)
+        r = np.sqrt(2*J)
+        nearest = good[np.argmin(np.linalg.norm(r[good][None]-r[failed][:, None], axis=2), axis=1)]
+        f, n = cp.asarray(failed), cp.asarray(nearest)
+        K0, Q0 = K.copy(), Q.copy()
+        K0[f] = set_actions_and_origins(K[n], cp.asarray(J[failed]))
+        Q0[f] = Q[n]
+        K2, Q2, E2, converged2, last2, steps2, p = run((K0, Q0), E, cp.asarray(ok))
+        K[f], Q[f], E[f], converged[f], last[f], steps[f] = K2[f], Q2[f], E2[f], converged2[f], last2[f], steps2[f]
+        points += p
+        log(f'{name}: {len(failed)} tori not converged, again from the nearest converged torus: '
+            f'{int(solve.to_host(converged2)[failed].sum())} converged')
+
+    # the result, in the planes of the map
+    if name == 'y_axis':
+        K = swap(K).transpose(0, 1, 3, 2)                       # the angle back to theta_y
+        Q = Q[:, ::-1].copy()
+        Q[:, 0] = cp.nan
+    elif name == 'x_axis':
+        Q[:, 1] = cp.nan
+    residual = solve.to_host(cp.abs(E).reshape(len(E), -1).max(axis=1))
+    residual[~np.isfinite(residual)] = np.inf
+    Q, c = solve.to_host(Q), spectra(K, result['band'])
+    # Safety: tunes outside [-1, 2] are not tunes (a diverged Newton). Such a torus gets NaN tunes and spectrum, which
+    # the figures skip: huge numbers there make the resonance search and the plots run out of memory.
+    angle = ~np.isnan(Q)                                        # the planes with an angle (NaN: plane at rest)
+    garbage = np.any(angle & ~((Q > -1) & (Q < 2)), axis=1) | ~np.all(np.isfinite(c), axis=(1, 2, 3))
+    Q[garbage], c[garbage], residual[garbage] = np.nan, np.nan, np.inf
+    result['Q'][g] = Q
+    result['c'][g] = c
+    result['residual'][g] = residual
+    result['converged'][g] = solve.to_host(converged)
+    result['last_step_um'][g] = solve.to_host(last)
+    result['steps'][g] = solve.to_host(steps)
+    return points
+
+
+def spectra(K, band):
+    """c (tori, 2, 2 band_x + 1, 2 band_y + 1): the Fourier coefficients c[t, a, band_x + m_x, band_y + m_y] of
+    z_a = x_a - i px_a, |m_a| <= band_a; zero where the grid has no such harmonic (one angle)."""
+    cx, cy = coefficients(K)
+    cx, cy = solve.to_host(cx), solve.to_host(cy)
+    Nx, Ny = K.shape[-2], K.shape[-1]
+    bx, by = min(band[0], (Nx-1)//2), min(band[1], (Ny-1)//2)  # the harmonics the grid has
+    mx, my = np.arange(-bx, bx+1), np.arange(-by, by+1)
+    rows, columns = np.ix_(mx % Nx, my % Ny)                    # their FFT bins
+    c = np.zeros((len(K), 2, 2*band[0]+1, 2*band[1]+1), complex)
+    c[:, 0, band[0]-bx:band[0]+bx+1, band[1]-by:band[1]+by+1] = cx[:, rows, columns]
+    c[:, 1, band[0]-bx:band[0]+bx+1, band[1]-by:band[1]+by+1] = cy[:, rows, columns]
+    return c
 
 
 def error_spectra(the_map, c, Q, points):
@@ -119,7 +264,7 @@ def error_spectra(the_map, c, Q, points):
     F = np.zeros((len(c), 2, points, points), complex)
     F[index] = c
     z = np.fft.ifftn(F, axes=(2, 3))*points**2                               # the torus on the grid of angles
-    x, px, y, py = map(newton.cp.asnumpy, the_map.one_turn(z[:, 0].real, -z[:, 0].imag, z[:, 1].real, -z[:, 1].imag))
+    x, px, y, py = map(solve.to_host, the_map.one_turn(z[:, 0].real, -z[:, 0].imag, z[:, 1].real, -z[:, 1].imag))
     image = np.stack([x-1j*px, y-1j*py], axis=1)
     F[index] = c*np.exp(2j*np.pi*(Q[:, 0, None, None]*m[None, :, None]+Q[:, 1, None, None]*m[None, None, :]))[:, None]
     error = image-np.fft.ifftn(F, axes=(2, 3))*points**2                     # after the map - rotated by the tunes
@@ -163,7 +308,7 @@ def record(the_map, result):
     result.update(failed=failed, error=np.zeros((0, 2, 2*B+1, 2*B+1), complex), lost=np.zeros(0, int),
                   failed_line=np.zeros((0, 3), int), distance=np.zeros(0))
     if len(failed):
-        points = int((2*B+1)*RETRY[0])//2*2+1
+        points = 2*(2*B+1)+1                                    # 2 x the harmonics of the band, odd
         result['error'], result['lost'] = error_spectra(the_map, result['c'][failed], result['Q'][failed], points)
         result['failed_line'] = np.array([named_line(Q, E) for Q, E in zip(result['Q'][failed], result['error'])])
         result['distance'] = np.sum(result['Q'][failed]*result['failed_line'][:, :2], axis=1)-result['failed_line'][:, 2]

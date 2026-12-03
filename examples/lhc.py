@@ -17,13 +17,14 @@ the_map = load(f'../lattices/lhc/{NAME}.json', device=DEVICE, nemitt=2.5e-6, sta
 RAYS = 50
 TORI_PER_RAY = 20
 SIGMA = 6                           # largest amplitude per plane [sigma]
-ANGLES = 41                         # angles per plane (odd)
+HARMONICS = 41                      # harmonics per plane (odd): |m| <= 20, on 3 x 20 + 1 angles
+LIMIT = .5                          # converged: a Newton step moves the torus by less than this [um]
 OUT = Path('../results')/f'{NAME}_{SIGMA}sigma'
 OUT.mkdir(parents=True, exist_ok=True)
 
 # %% Retrieve the invariant tori and save them
 J = SIGMA**2/2                      # r = sqrt(2 J) = sigma
-result = launch_tori(the_map, TORI_PER_RAY, ANGLES, max_jx=J, max_jy=J, layout='fan', n_rays=RAYS)
+result = launch_tori(the_map, TORI_PER_RAY, HARMONICS, max_jx=J, max_jy=J, layout='fan', n_rays=RAYS, limit=LIMIT)
 np.savez(OUT/'tori.npz', **result)
 print(f'{result["converged"].sum()}/{len(result["r"])} converged, {result["seconds"]:.0f} s')
 

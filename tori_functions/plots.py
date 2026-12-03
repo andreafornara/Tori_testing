@@ -536,12 +536,18 @@ def resonance_lines(result, path, method='spectra'):
     for w in met:
         S, at = values[w], result['r'][tori[w]]
         # the tune plane: one colour, the strongest value of the line
-        x = np.linspace(low[0], high[0], 400)
-        y = (w[2]-w[0]*x)/w[1]
-        x, y = x[(y > low[1]) & (y < high[1])], y[(y > low[1]) & (y < high[1])]
-        left.plot(x, y, color=cmap(norm(S.max())), lw=2.8, path_effects=STROKE, zorder=3)
-        j = int(.7*len(x))
-        name(left, x[j], y[j], np.degrees(np.arctan2(y[j+1]-y[j], x[j+1]-x[j])), label(*w))
+        if w[1]:
+            x = np.linspace(low[0], high[0], 400)
+            y = (w[2]-w[0]*x)/w[1]
+        else:                                                               # n_y = 0: the vertical line Qx = p / n_x
+            y = np.linspace(low[1], high[1], 400)
+            x = np.full_like(y, w[2]/w[0])
+        inside = (x >= low[0]) & (x <= high[0]) & (y > low[1]) & (y < high[1])
+        x, y = x[inside], y[inside]
+        if len(x) > 1:                                                      # the line crosses the window
+            left.plot(x, y, color=cmap(norm(S.max())), lw=2.8, path_effects=STROKE, zorder=3)
+            j = int(.7*(len(x)-1))
+            name(left, x[j], y[j], np.degrees(np.arctan2(y[j+1]-y[j], x[j+1]-x[j])), label(*w))
         # the amplitude plane: the colour along the line, from the nearest torus
         pieces = contour_generator(x=X[0], y=Y[:, 0], z=field(result['Q'][every]@w[:2]-w[2])).lines(0)
         pieces = [q for q in pieces if len(q) > 1]
@@ -551,9 +557,10 @@ def resonance_lines(result, path, method='spectra'):
             right.add_collection(LineCollection(np.stack([q[:-1], q[1:]], axis=1), colors=cmap(norm(S[nearest])), linewidths=3.2,
                                                 capstyle='round', zorder=3))
         right.scatter(*at.T, s=46, facecolors='none', edgecolors=cmap(norm(S)), linewidths=1.3, zorder=4)
-        q = max(pieces, key=len)
-        j = int(.6*(len(q)-1))
-        name(right, *q[j], np.degrees(np.arctan2(*(q[min(j+6, len(q)-1)]-q[j])[::-1])), label(*w))
+        if pieces:                                                          # the line crosses the amplitude plane
+            q = max(pieces, key=len)
+            j = int(.6*(len(q)-1))
+            name(right, *q[j], np.degrees(np.arctan2(*(q[min(j+6, len(q)-1)]-q[j])[::-1])), label(*w))
     unconverged(result, left, True, 20)
     unconverged(result, right)
     left.set(xlim=(low[0], high[0]), ylim=(low[1], high[1]), xlabel='$Q_x$', ylabel='$Q_y$')
