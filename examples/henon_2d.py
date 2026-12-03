@@ -1,32 +1,39 @@
-"""Invariant tori of the 2D Hénon line: load the line, decide which tori to track, retrieve and save them, then the figures.
-Run the # %% cells one by one, or the whole file from this folder. Unit coordinates."""
+"""Invariant tori of the 2D Hénon map: 500 tori along the x axis, their spectra and resonances.
+Run it whole (python examples/henon_2d.py) or cell by cell (# %%). Change only the Settings cell."""
 
-# %% Load the line
+# %% Settings
+LINE = 'lattices/henon/henon_2d_q0.2071.json'   # the line, from the repository folder (also henon_2d_q0.218.json)
+GPU = 2                                         # GPU number, as in nvidia-smi
+EMITTANCE = None                                # None: unit coordinates (Hénon); a number: beam sigmas of this emittance [m]
+
+N_TORI = 500                                    # tori, equally spaced in amplitude r = sqrt(2 J) along the x axis
+MAX_R = .37                                     # largest amplitude
+HARMONICS = 511                                 # harmonics per plane (odd): |m| <= 255
+LIMIT = 1e-6                                    # converged when a Newton step moves the torus by less than this [um]
+                                                # (unit coordinates count as metres: a step of 1e-12)
+
+# %% Paths and imports
 import sys
-sys.path.insert(0, '..')
 from pathlib import Path
+here = Path(__file__).resolve().parent if '__file__' in globals() else Path.cwd()
+REPO = next(p for p in [here, *here.parents] if (p/'tori_functions').is_dir())
+sys.path.insert(0, str(REPO))
 import numpy as np
 from IPython.display import Image
 from tori_functions import load, launch_tori, plots
 
-NAME = 'henon_2d_q0.2071'           # also: henon_2d_q0.218
-DEVICE = 2                          # GPU (1, 2 or 3)
-OUT = Path('../results')/NAME
+OUT = REPO/'results'/Path(LINE).stem
 OUT.mkdir(parents=True, exist_ok=True)
-the_map = load(f'../lattices/henon/{NAME}.json', device=DEVICE, nemitt=None)
 
-# %% Decide which tori to track: x tori, equally spaced in amplitude
-N_TORI = 500
-MAX_R = .37                         # largest amplitude r = sqrt(2 J)
-HARMONICS = 511                     # harmonics of a torus (odd): |m| <= 255, on 3 x 255 + 1 angles
-LIMIT = 1e-6                        # converged: a Newton step moves the torus by less than this [um]; the Henon coordinates count as m: 1e-12
+# %% Load the line
+the_map = load(REPO/LINE, device=GPU, nemitt=EMITTANCE)
 
-# %% Retrieve the invariant tori and save them
+# %% Find the tori and save them
 result = launch_tori(the_map, N_TORI, HARMONICS, max_jx=MAX_R**2/2, limit=LIMIT)
 np.savez(OUT/'tori.npz', **result)
 print(f'{result["converged"].sum()}/{len(result["r"])} converged, {result["seconds"]:.0f} s')
 
-# %% Postprocess: load the saved tori (the cells above can be skipped)
+# %% Figures, from the saved tori (the cells above can be skipped)
 result = dict(np.load(OUT/'tori.npz'))
 
 # %% Resonances: the resonant tori in phase space and the harmonics m Q mod 1

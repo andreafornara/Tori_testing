@@ -1,36 +1,44 @@
-"""Invariant tori of an LHC line: load the line, decide which tori to track, retrieve and save them, then the figures.
-Run the # %% cells one by one, or the whole file from this folder. Coordinates in beam sigmas."""
+"""Invariant tori of the LHC at top energy: 1000 tori up to 6 sigma, their spectra and resonances.
+Run it whole (python examples/lhc.py) or cell by cell (# %%). Change only the Settings cell."""
 
-# %% Load the line
+# %% Settings
+LINE = 'lattices/lhc/lhc_top_b1_oct0.json'      # the line, from the repository folder (other octupole currents:
+                                                # lattices/lhc/set_octupoles.py)
+START = 'bptdv.a4l1.b1'                         # the element where the tori are observed (None: start of the line)
+GPU = 2                                         # GPU number, as in nvidia-smi
+EMITTANCE = 2.5e-6                              # normalized emittance [m]: the coordinates are in beam sigmas
+
+RAYS = 50                                       # rays from the x axis to the y axis
+TORI_PER_RAY = 20                               # tori per ray, equally spaced in amplitude r = sqrt(2 J)
+SIGMA = 6                                       # largest amplitude per plane [sigma]
+HARMONICS = 41                                  # harmonics per plane (odd): |m| <= 20
+LIMIT = .5                                      # converged when a Newton step moves the torus by less than this [um]
+METHOD = 'spectra'                              # how the figures find the resonances: 'spectra' or 'tunes'
+
+# %% Paths and imports
 import sys
-sys.path.insert(0, '..')
 from pathlib import Path
+here = Path(__file__).resolve().parent if '__file__' in globals() else Path.cwd()
+REPO = next(p for p in [here, *here.parents] if (p/'tori_functions').is_dir())
+sys.path.insert(0, str(REPO))
 import numpy as np
 from IPython.display import Image
 from tori_functions import load, launch_tori, plots, plots4d
 
-NAME = 'lhc_top_b1_oct0'            # the other currents: lattices/lhc/set_octupoles.py
-DEVICE = 2                          # GPU (1, 2 or 3)
-the_map = load(f'../lattices/lhc/{NAME}.json', device=DEVICE, nemitt=2.5e-6, start='bptdv.a4l1.b1')
-
-# %% Decide which tori to track: a fan of rays from the x axis to the y axis
-RAYS = 50
-TORI_PER_RAY = 20
-SIGMA = 6                           # largest amplitude per plane [sigma]
-HARMONICS = 41                      # harmonics per plane (odd): |m| <= 20, on 3 x 20 + 1 angles
-LIMIT = .5                          # converged: a Newton step moves the torus by less than this [um]
-OUT = Path('../results')/f'{NAME}_{SIGMA}sigma'
+OUT = REPO/'results'/f'{Path(LINE).stem}_{SIGMA}sigma'
 OUT.mkdir(parents=True, exist_ok=True)
 
-# %% Retrieve the invariant tori and save them
-J = SIGMA**2/2                      # r = sqrt(2 J) = sigma
+# %% Load the line (the first run on a GPU compiles the tracking kernel: about 15 min, then cached)
+the_map = load(REPO/LINE, device=GPU, nemitt=EMITTANCE, start=START)
+
+# %% Find the tori and save them
+J = SIGMA**2/2                                  # r = sqrt(2 J) = SIGMA
 result = launch_tori(the_map, TORI_PER_RAY, HARMONICS, max_jx=J, max_jy=J, layout='fan', n_rays=RAYS, limit=LIMIT)
 np.savez(OUT/'tori.npz', **result)
 print(f'{result["converged"].sum()}/{len(result["r"])} converged, {result["seconds"]:.0f} s')
 
-# %% Postprocess: load the saved tori (the cells above can be skipped)
+# %% Figures, from the saved tori (the cells above can be skipped)
 result = dict(np.load(OUT/'tori.npz'))
-METHOD = 'spectra'                  # how the resonances are found: 'spectra' or 'tunes'
 
 # %% Resonances: tune plane and amplitude plane
 plots.resonance_web(result, OUT/'resonance_web.png', method=METHOD)

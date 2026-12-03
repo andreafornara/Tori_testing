@@ -1,12 +1,11 @@
-## The `tori_functions` package
+# Figures, resonances and distortion
 
-Single invariant tori of an Xsuite line (`.json`) and their spectra. No foliation: every torus on its own.
+How to find the tori: [README.md](README.md). This page: what the figures show, how the resonances are found from
+the spectra (`tori_functions/detect.py`) and the nonlinear distortion D (`tori_functions/distortion.py`).
 
 ```python
-from tori_functions import load, launch_tori, plots
-the_map = load('lattices/lhc/lhc_top_b1_oct0.json', device=2)                # normalized one-turn map, beam sigmas
-result = launch_tori(the_map, n_tori=50, n_frequencies=41, max_jx=2., max_jy=2., layout='fan', n_rays=7)
-plots.resonance_web(result, 'resonance_web.png')
+from tori_functions import plots
+plots.resonance_web(result, 'resonance_web.png')      # result: from launch_tori, or dict(np.load('tori.npz'))
 ```
 Figures: `plots.march_spectra`, `march_spectra_slider`, `resonance_web`, `resonance_lines`, `tori_2d` (x tori) and, for 4D tori,
 `plots4d.spectra_2d`, `resonance_maps`, `tori_slider`. Every resonance figure takes `method='spectra'` (default) or
@@ -43,7 +42,7 @@ Figures (methodology; the docstrings of `tori_functions/plots.py` and `tori_func
   (y, p_y), (x, y) and (p_x, p_y), with the linear torus of the same J dashed; fixed axes, so the deformation grows
   with the slider. Only the coefficients above 1e-7 of the linear one are written (a few MB for 1000 tori).
 
-### How the resonances are retrieved (`tori_functions/detect.py`)
+## How the resonances are found (`tori_functions/detect.py`)
 
 The resonances are flagged from the spectra at any order; the figures show the low orders. Each torus has one FFT matrix per plane,
 c[a, m_x, m_y] for z_a; its tunes Q are unknowns of the Newton solve of M(K(theta)) = K(theta + 2 pi Q).
@@ -84,42 +83,7 @@ In the examples: `METHOD`.
 
 The axis tori (one angle) keep the tune crossings q Q_a = p, q <= 40, in `march_spectra`.
 
-- `load(path, device=2, nemitt=2.5e-6, start=None)`: loads the line, freezes the longitudinal plane (4D,
-  delta = 0), simplifies big lines for tracking, tracks on the GPU `device` (nvidia-smi numbering), finds the closed
-  orbit and an exactly symplectic normalizing matrix W from the one-turn matrix. Coordinates in beam sigmas of the
-  normalized emittance `nemitt`; `nemitt=None`: unit coordinates (the Hénon lines). `start`: the observation point.
-- `launch_tori(the_map, n_tori, n_frequencies, max_jx, max_jy=0, layout='diagonal'|'fan'|'grid', n_rays=7, limit=0.5)`:
-  initial conditions equally spaced in r = sqrt(2J) along rays from the origin; `fan`: n_rays rays from the x axis
-  (phi = 0) to the y axis (phi = 90 deg), ending on the ellipse (R_x cos phi, R_y sin phi). Tori on an axis are
-  lower-dimensional (x tori, J_y = 0, or y tori). Every torus starts from the circle of its actions; harmonics
-  |m| <= B = n_frequencies // 2 (odd n_frequencies), on N = 3 B + 1 angles per plane. Returns a dict (`np.savez`-able):
-  J, r, ray, phi, Q, spectra c[torus, plane, m_x, m_y], converged, last_step_um, steps, residual, angles, seconds,
-  map_points. `residual` of a converged torus is its error before the last step (not tracked again): about that step.
-- `tori_at(the_map, J, n_frequencies, limit=0.5)`: the tori at given actions J (tori, 2), e.g. one torus. They have no
-  neighbours: the twist comes from the map by central differences (2 more map calls per plane and Newton step).
-- **Stop rule.** A torus is converged when a Newton step moves it by less than `limit` micrometres (largest
-  sqrt(dx^2 + dy^2) over the angles, in the physical coordinates of the line). For the Hénon lines (`nemitt=None`) the
-  unit coordinates count as metres: the examples use `limit=1e-6` (a step of 1e-12).
-- **The solver** (`solve.py`: the loop and every map call; `newton_step.py`: one step; `fourier.py`: the FFT operations
-  on the angles). A torus K(theta) with tunes Q is invariant when M(K(theta)) = K(theta + 2 pi Q). Each step writes the
-  correction in the frame of the torus, L = dK/dtheta and N = J L (L^T L)^-1, and solves it harmonic by harmonic with
-  the divisor 1 - e^{2 pi i m.Q}. The twist (how the tunes change with the actions) comes from the neighbouring tori
-  of the layout: no extra map call. All tori of a group are solved together; a step needs one map call per torus.
-- **Resonances.** The harmonics with |1 - e^{2 pi i m.Q}| below a threshold are not corrected (`launch.RESONANCE`):
-  1e-5 on a tracked lattice, 1e-3 on a map exact to round-off (`RESONANCE_ROUNDOFF`, the Hénon lines). With 1e-8 on
-  4D Hénon 55 of 1000 tori near high-order lines do not converge; with 1e-3 996 do, and the resonant harmonics of the
-  lines are less accurate (relative power up to 1e-11 instead of 1e-24).
-- **Axis tori** (one angle): the plane at rest is corrected as a rotation by its linear tune, so it converges linearly
-  rather than quadratically; y tori are solved as x tori of the map with x and y exchanged.
-- **Not converged.** A torus that loses a particle, or whose error grows larger than the torus itself (Newton
-  diverged; Hénon loses no particle), stops and keeps its last torus. The tori not converged start once more from the
-  nearest converged torus; those that still fail stay `converged = False` (red crosses). Tunes outside [-1, 2] or a
-  non-finite spectrum are stored as NaN.
-
-Examples: the `# %%` scripts of `examples/`, see `README.md`; outputs in `results/` (not in git).
-Only the 0 A LHC line is in git: the other currents come from it with `lattices/lhc/set_octupoles.py`.
-
-### Nonlinear distortion ranking (`tori_functions/distortion.py`)
+## Nonlinear distortion ranking (`tori_functions/distortion.py`)
 
 From the spectra of a torus, with |c_m|^2 = |c[x, m]|^2 + |c[y, m]|^2:
 - action of plane k: I_k = 1/2 sum_m m_k |c_m|^2 (the enclosed area / 2 pi; equal to the J of the torus to 1e-13);

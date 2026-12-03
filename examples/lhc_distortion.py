@@ -1,50 +1,60 @@
-"""Bonus: the LHC tori for a loop over the octupole currents, then the lattices compared by the nonlinear distortion D of
-their tori (tori_functions/distortion.py). Run the # %% cells one by one, or the whole file from this folder."""
+"""Bonus: the LHC tori for every octupole current, then the lattices compared by the nonlinear distortion D of their tori
+(tori_functions/distortion.py). Run it whole (python examples/lhc_distortion.py) or cell by cell (# %%).
+Change only the Settings cell."""
 
-# %% Decide the octupole currents and which tori to track
+# %% Settings
+CURRENTS = [0, 50, 100, 150, 200, 250, 300]     # octupole currents [A]; the missing lines are built from the 0 A one
+START = 'bptdv.a4l1.b1'                         # the element where the tori are observed
+GPU = 2                                         # GPU number, as in nvidia-smi
+EMITTANCE = 2.5e-6                              # normalized emittance [m]: the coordinates are in beam sigmas
+
+RAYS = 50                                       # rays from the x axis to the y axis
+TORI_PER_RAY = 20                               # tori per ray, equally spaced in amplitude r = sqrt(2 J)
+SIGMA = 6                                       # largest amplitude per plane [sigma]
+HARMONICS = 41                                  # harmonics per plane (odd): |m| <= 20
+LIMIT = .5                                      # converged when a Newton step moves the torus by less than this [um]
+AMPLITUDES = [1, 2, 4, 6]                       # where the lattices are ranked [sigma]
+
+# %% Paths and imports
 import subprocess
 import sys
-sys.path.insert(0, '..')
 from pathlib import Path
+here = Path(__file__).resolve().parent if '__file__' in globals() else Path.cwd()
+REPO = next(p for p in [here, *here.parents] if (p/'tori_functions').is_dir())
+sys.path.insert(0, str(REPO))
 import numpy as np
 import matplotlib.pyplot as plt
 from IPython.display import Image
 from tori_functions import load, launch_tori
 from tori_functions.distortion import distortion, spectral_actions
 
-CURRENTS = [0, 50, 100, 150, 200, 250, 300]     # octupole currents [A]
-DEVICE = 2                                      # GPU (1, 2 or 3)
-RAYS = 50
-TORI_PER_RAY = 20
-SIGMA = 6                                       # largest amplitude per plane [sigma]
-HARMONICS = 41                                  # harmonics per plane (odd): |m| <= 20, on 3 x 20 + 1 angles
-LIMIT = .5                                      # converged: a Newton step moves the torus by less than this [um]
-AMPLITUDES = [1, 2, 4, 6]                       # sigma: where the lattices are ranked
-OUT = Path('../results/distortion_comparison.png')
+OUT = REPO/'results'/'distortion_comparison.png'
+OUT.parent.mkdir(parents=True, exist_ok=True)
 
 
 def line_file(current):
-    return Path(f'../lattices/lhc/lhc_top_b1_oct{current}.json')
+    return REPO/'lattices'/'lhc'/f'lhc_top_b1_oct{current}.json'
 
 
 def tori_file(current):
-    return Path(f'../results/lhc_top_b1_oct{current}_{SIGMA}sigma/tori.npz')
+    return REPO/'results'/f'lhc_top_b1_oct{current}_{SIGMA}sigma'/'tori.npz'
 
 
 # %% Build the lines still missing, from the 0 A line (CPU, about 40 s each)
 missing = [str(current) for current in CURRENTS if not line_file(current).exists()]
-subprocess.run([sys.executable, '../lattices/lhc/set_octupoles.py', *missing], check=True)
+if missing:
+    subprocess.run([sys.executable, str(REPO/'lattices'/'lhc'/'set_octupoles.py'), *missing], check=True)
 
-# %% Retrieve the invariant tori of every current and save them
+# %% Find the tori of every current and save them
 J = SIGMA**2/2                                  # r = sqrt(2 J) = sigma
 for current in CURRENTS:
-    the_map = load(line_file(current), device=DEVICE, nemitt=2.5e-6, start='bptdv.a4l1.b1')
+    the_map = load(line_file(current), device=GPU, nemitt=EMITTANCE, start=START)
     result = launch_tori(the_map, TORI_PER_RAY, HARMONICS, max_jx=J, max_jy=J, layout='fan', n_rays=RAYS, limit=LIMIT)
     tori_file(current).parent.mkdir(parents=True, exist_ok=True)
     np.savez(tori_file(current), **result)
     print(f'{current} A: {result["converged"].sum()}/{len(result["r"])} converged, {result["seconds"]:.0f} s', flush=True)
 
-# %% Postprocess: D of every torus, from the saved tori (the cells above can be skipped)
+# %% Figures: D of every torus, from the saved tori (the cells above can be skipped)
 lattices = []
 for current in CURRENTS:
     result = dict(np.load(tori_file(current)))
