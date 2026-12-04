@@ -24,7 +24,7 @@ import numpy
 from . import fourier
 from . import newton_step
 from .fourier import shift, cut
-from .newton_step import frame, twist, neighbour_twist, step, set_actions_and_origins
+from .newton_step import frame, twist, neighbour_twist, step, set_actions_and_origins, set_point
 np = numpy                                  # numpy, or cupy after use_gpu
 POINTS = 4_000_000                          # grid points per Newton update (GPU memory): more tori go in parts
 STEP = 1e-4                                 # map_twist: the change of action, relative to Jx + Jy
@@ -130,15 +130,19 @@ def update_error(one_turn, K, Q, E, track):
     return E
 
 
-def newton_update(one_turn, K, Q, E, J, pairs, t, band, resonance):
+def newton_update(one_turn, K, Q, E, J, pairs, t, band, resonance, point=None):
     """New tori k and tunes q of the tori t after one Newton step. No map call, unless pairs is None: then the twist
     comes from the map (map_twist).
+
+    point (tori, 4): the tori through these points (set_point), the tunes moved by mean(T) dJ / (2 pi); also returned:
+    the tori and tunes of the Newton step alone, for the tori that stop.
 
     K, Q, E are passed for all tori, since the twist needs the neighbours of t. The tori t go in parts of at most
     POINTS grid points, to stay within the GPU memory."""
     image = E+shift(K, Q)                                       # M(K), from E = M(K) - K(theta + 2 pi Q)
     k = np.empty((len(t),)+K.shape[1:])
     q = np.empty((len(t), 2))
+    k_newton, q_newton = (None, None) if point is None else (np.empty_like(k), np.empty_like(q))
     size = max(1, POINTS//(K.shape[-2]*K.shape[-1]))            # tori per part
     for i in range(0, len(t), size):
         part = t[i:i+size]
@@ -147,15 +151,23 @@ def newton_update(one_turn, K, Q, E, J, pairs, t, band, resonance):
         else:
             T = neighbour_twist(K, image, Q, pairs, part)
         dK, dQ = step(K[part], Q[part], E[part], T, band, resonance)
-        k[i:i+size] = set_actions_and_origins(K[part]+dK, J[part])
+        if point is None:
+            k[i:i+size] = set_actions_and_origins(K[part]+dK, J[part])
+        else:
+            k_newton[i:i+size], q_newton[i:i+size] = K[part]+dK, Q[part]+dQ
+            k[i:i+size], dJ = set_point(K[part]+dK, point[part])
+            T_mean = np.mean(T, axis=(-2, -1))[..., 0]          # (tori, 2, 2), 2 pi dQ/dJ
+            dQ = dQ+np.einsum('tab,tb->ta', T_mean, dJ)/(2*np.pi)
         q[i:i+size] = Q[part]+dQ
-    return k, q
+    return k, q, k_newton, q_newton
 
 
 # ------------------------------ the loop ----------------------------------------------------------------------------
 
-def solve(one_turn, J, N, band, pairs, size, limit, resonance=1e-8, steps=60, start=None, E=None, frozen=None):
-    """Tori of actions J (tori, 2) on an N x N grid, harmonics up to band.
+def solve(one_turn, J, N, band, pairs, size, limit, resonance=1e-8, steps=60, start=None, E=None, frozen=None,
+          point=None):
+    """Tori of actions J (tori, 2) on an N x N grid, harmonics up to band. point (tori, 4): the tori through these
+    points instead, K(0) = point (J: first guess).
 
     A torus is converged when a step moves it by less than limit, measured by size (one number per torus); that
     last step is not tracked. A torus with NaN in its error (particles lost), or with an error larger than itself
@@ -182,11 +194,13 @@ def solve(one_turn, J, N, band, pairs, size, limit, resonance=1e-8, steps=60, st
         t = np.flatnonzero(active)                  # tori to update now
         if not len(t):
             break
-        k, q = newton_update(one_turn, K, Q, E, J, pairs, t, band, resonance)
+        k, q, k_newton, q_newton = newton_update(one_turn, K, Q, E, J, pairs, t, band, resonance, point)
         if pairs is None:                           # the twist from the map: 2 map calls per direction
             tracked += len(t)*(2 if K.shape[-1] == 1 else 4)
         moved = size(k-K[t])                        # how far each torus moved
         stop = moved < limit                        # converged
+        if point is not None:                       # a torus that stops keeps the Newton step alone (K(0) within limit)
+            k[stop], q[stop] = k_newton[stop], q_newton[stop]
         # Error of the new tori. The converged ones are not tracked: they keep the old image
         # M(K) = E + K(theta + 2 pi Q), so e = M(K) - k(theta + 2 pi q), which is fine because k is within limit
         # of K. The others are tracked.

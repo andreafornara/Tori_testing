@@ -44,6 +44,8 @@ equally spaced in amplitude r = sqrt(2 J) along rays from the origin.
 | `limit` | stop rule [um]: a torus is converged when a Newton step moves it by less than this. Unit coordinates count as metres |
 
 **`tori_at(the_map, J, n_frequencies, limit=0.5)`**: the tori at given actions, e.g. one torus with `J=[[Jx, Jy]]`.
+With `through=True`, `J` holds points `(x, px)` or `(x, px, y, py)` instead, and each torus passes through its point:
+x = Re z_x(0), px = -Im z_x(0) (same in y). `result['J']` is then the action found.
 
 Both return a dict of arrays (save it with `np.savez(path, **result)`), one entry per torus:
 

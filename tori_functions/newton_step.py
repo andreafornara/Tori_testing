@@ -19,6 +19,7 @@ Core:
     rest_plane_step(...)            correction of the y plane at rest (one angle)
 After the step:
     set_actions_and_origins(K, J)   set the actions to J and the angle origins to zero
+    set_point(K, point)             or: move the tori so that K(0) = point (the torus through a point)
 """
 import numpy
 from .fourier import fourier, shift, derivative, cut, harmonics, coefficients, action
@@ -279,3 +280,30 @@ def set_actions_and_origins(K, J):
     K_new[:, 2] = zy.real
     K_new[:, 3] = -zy.imag
     return K_new
+
+
+def set_point(K, point):
+    """The same tori K moved so that K(0) = point (tori, 4), instead of set_actions_and_origins: the origins a and
+    actions b from  a_x L_x(0) + a_y L_y(0) + b_x N_x(0) + b_y N_y(0) = point - K(0)  (one angle: a_x, b_x from x, px),
+    then the origins moved exactly and only the main harmonics resized, as in set_actions_and_origins (the next Newton
+    step brings the rest). Returns the moved tori and b (tori, 2)."""
+    L, Nn = frame(K)
+    A = np.stack([v[:, :, 0, 0] for v in (L[0], L[1], Nn[0], Nn[1])], axis=2)     # (tori, 4, 4) at theta = 0
+    miss = point-K[:, :, 0, 0]
+    one_angle = K.shape[-1] == 1
+    xi = np.zeros((len(K), 4))
+    if one_angle:
+        xi[:, [0, 2]] = np.linalg.solve(A[:, :2][:, :, [0, 2]], miss[:, :2, None])[..., 0]
+    else:
+        xi = np.linalg.solve(A, miss[:, :, None])[..., 0]
+    a, b = xi[:, :2], xi[:, 2:]
+    points = K.shape[-2]*K.shape[-1]
+    cx, cy = coefficients(shift(K, a/(2*np.pi)))
+    size_x = np.abs(cx[:, 1, 0])
+    cx[:, 1, 0] *= np.sqrt(np.maximum(size_x**2+2*b[:, 0], 0))/size_x
+    if not one_angle:
+        size_y = np.abs(cy[:, 0, 1])
+        cy[:, 0, 1] *= np.sqrt(np.maximum(size_y**2+2*b[:, 1], 0))/size_y
+    zx = np.fft.ifft2(cx)*points
+    zy = np.fft.ifft2(cy)*points
+    return np.stack([zx.real, -zx.imag, zy.real, -zy.imag], axis=1), b

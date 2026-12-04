@@ -2,6 +2,7 @@
 
     result = launch_tori(the_map, n_tori, n_frequencies, max_jx, max_jy=0., layout='diagonal', n_rays=7, limit=0.5)
     result = tori_at(the_map, J, n_frequencies, limit=0.5)         the tori at given actions J (tori, 2), e.g. one
+    result = tori_at(the_map, P, n_frequencies, through=True)      the tori through given points P = (x, px[, y, py])
 
 The tori start from the circles of the linear map, at amplitudes r_a = sqrt(2 J_a) equally spaced along rays from
 the origin (0 excluded), up to R_a = sqrt(2 max_J_a):
@@ -29,7 +30,7 @@ import time
 from math import gcd
 import numpy as np
 from . import solve
-from .fourier import coefficients
+from .fourier import coefficients, shift, action
 from .newton_step import set_actions_and_origins
 
 RESONANCE = 1e-5                # harmonics with |1 - e^{2 pi i m.Q}| below this are not corrected (tracked lattice)
@@ -75,18 +76,27 @@ def launch_tori(the_map, n_tori, n_frequencies, max_jx, max_jy=0., layout='diago
     return solved(the_map, r, ray, layout, n_frequencies//2, lattice_pairs(rows, columns), limit, log)
 
 
-def tori_at(the_map, J, n_frequencies, limit=.5, log=print):
+def tori_at(the_map, J, n_frequencies, limit=.5, log=print, through=False):
     """The tori at the actions J (tori, 2), any number of them (one torus: J = [[Jx, Jy]]), and their spectra: the same
     dict as launch_tori, with layout 'points' and ray = -1. The tori are not neighbours of each other: the twist of
-    every torus comes from the map, by finite differences (solve.map_twist, 2 to 4 more map calls per point and step)."""
+    every torus comes from the map, by finite differences (solve.map_twist, 2 to 4 more map calls per point and step).
+
+    through=True: J holds points (x, px) or (x, px, y, py) in the coordinates of the map, and every torus passes through
+    its point, x = Re z_x(0), px = -Im z_x(0) (same in y); result['J'] is then the action found, result['point'] the
+    point."""
     assert n_frequencies % 2 == 1, 'n_frequencies must be odd'
-    r = np.sqrt(2*np.atleast_2d(np.asarray(J, dtype=float)))
-    return solved(the_map, r, np.full(len(r), -1), 'points', n_frequencies//2, None, limit, log)
+    J, point = np.atleast_2d(np.asarray(J, dtype=float)), None
+    if through:
+        point = np.pad(J, ((0, 0), (0, 4-J.shape[1])))
+        J = np.stack([point[:, 0]**2+point[:, 1]**2, point[:, 2]**2+point[:, 3]**2], axis=1)/2
+    r = np.sqrt(2*J)
+    return solved(the_map, r, np.full(len(r), -1), 'points', n_frequencies//2, None, limit, log, point)
 
 
-def solved(the_map, r, ray, layout, B, pairs, limit, log):
+def solved(the_map, r, ray, layout, B, pairs, limit, log, point=None):
     """The result of launch_tori and tori_at: the tori of amplitudes r (tori, 2), group by group (two_angles, x_axis,
-    y_axis), harmonics up to B. pairs: the neighbours on the lattice of the layout, None for none."""
+    y_axis), harmonics up to B. pairs: the neighbours on the lattice of the layout, None for none. point (tori, 4): the
+    tori through these points (r: the first guess)."""
     J = r*r/2
     band = [B if np.any(r[:, a] > 0) else 0 for a in range(2)]          # no angle in a plane: only m = 0
     result = dict(J=J, r=r, ray=ray, phi=np.degrees(np.arctan2(r[:, 1], r[:, 0])), Q=np.full((len(J), 2), np.nan),
@@ -102,7 +112,11 @@ def solved(the_map, r, ray, layout, B, pairs, limit, log):
     points = 0
     for name, g in groups.items():
         if len(g):
-            points += solve_group(the_map, result, name, g, pairs, B, limit, log)
+            points += solve_group(the_map, result, name, g, pairs, B, limit, log, point)
+    if point is not None:
+        points += off_axis(the_map, result, point, B, limit, log)
+        result['point'], result['r'] = point, np.sqrt(2*np.maximum(result['J'], 0))     # the actions found
+        result['phi'] = np.degrees(np.arctan2(result['r'][:, 1], result['r'][:, 0]))
     result['seconds'] = time.perf_counter()-clock
     result['map_points'] = points
     log(f'{len(J)} tori ({result["converged"].sum()} converged) on {3*B+1} angles per plane in '
@@ -111,6 +125,35 @@ def solved(the_map, r, ray, layout, B, pairs, limit, log):
     record(the_map, result)
     result['record_seconds'] = time.perf_counter()-clock
     return result
+
+
+def off_axis(the_map, result, point, B, limit, log):
+    """Points on an axis missed by more than limit [um] by their torus with one angle, whose plane at rest is driven
+    (Henon 4D on the y axis: px += -y^2). They lie on a torus with two angles: solved again as such, from the torus with
+    one angle plus, in its plane at rest, the circle through the point. Returns the number of map points used."""
+    z0 = result['c'].sum(axis=(2, 3))                                   # z(0) of every torus
+    miss = point-np.stack([z0[:, 0].real, -z0[:, 0].imag, z0[:, 1].real, -z0[:, 1].imag], axis=1)
+    xy = 1e6*the_map.info['scale']*np.array(the_map.info['W'])[[0, 2]]
+    miss_um = np.hypot(*(xy@miss.T))
+    axis = (result['J'][:, 0] == 0) | (result['J'][:, 1] == 0)
+    redo = np.flatnonzero(axis & result['converged'] & (miss_um > limit))
+    if not len(redo):
+        return 0
+    b = result['band']                                                  # room for the harmonics of both planes
+    result['c'] = np.pad(result['c'], ((0, 0), (0, 0), (B-b[0], B-b[0]), (B-b[1], B-b[1])))
+    result['band'] = np.array([B, B])
+    rest = np.where(result['J'][redo, 1] == 0, 1, 0)                    # the plane at rest of each torus
+    c = result['c'][redo].copy()
+    zmiss = miss[redo, 2*rest]-1j*miss[redo, 2*rest+1]
+    c[rest == 1, 1, B, B+1] += zmiss[rest == 1]
+    c[rest == 0, 0, B+1, B] += zmiss[rest == 0]
+    Q = result['Q'][redo].copy()
+    Q[np.isnan(Q)] = np.array(the_map.tunes)[rest]
+    result['J'][redo, rest] = np.abs(zmiss)**2/2
+    points = solve_group(the_map, result, 'two_angles', redo, None, B, limit, log, point, start=(c, Q))
+    log(f'{len(redo)} points on an axis missed by their torus with one angle (up to {miss_um[redo].max():.2g} um): '
+        f'again with two angles, {result["converged"][redo].sum()} converged')
+    return points
 
 
 def lattice_pairs(rows, columns):
@@ -151,12 +194,14 @@ def swap(K):
     return K[:, [2, 3, 0, 1]]
 
 
-def solve_group(the_map, result, name, g, pairs, B, limit, log):
+def solve_group(the_map, result, name, g, pairs, B, limit, log, point=None, start=None):
     """Solve the tori g of one group (two_angles, x_axis or y_axis), retry the ones not converged, and fill the result.
-    pairs: the neighbours of all tori (None: the twist from the map). Returns the number of map points used."""
+    pairs: the neighbours of all tori (None: the twist from the map). point: the tori through these points (all tori).
+    start: spectra and tunes (c, Q) of the tori g to start from (None: circles). Returns the number of map points used."""
     cp = solve.np
     N = 3*B+1                                                   # angles per plane
     J = result['J'][g]
+    P = None if point is None else cp.asarray(point[g][:, [2, 3, 0, 1]] if name == 'y_axis' else point[g])
     if name == 'y_axis':                                        # an x axis torus of the swapped map
         J = np.ascontiguousarray(J[:, ::-1])
     W = np.array(the_map.info['W'])
@@ -178,10 +223,21 @@ def solve_group(the_map, result, name, g, pairs, B, limit, log):
 
     # start: the circles and their tunes; with one angle the y plane at rest keeps its linear tune
     Ny = N if name == 'two_angles' else 1
-    K0 = solve.circle(cp.asarray(J), N, Ny)
-    Q0 = solve.circle_tunes(one_turn, K0)
-    if Ny == 1:
-        Q0[:, 1] = the_map.tunes[0] if name == 'y_axis' else the_map.tunes[1]
+    if start is None:
+        K0 = solve.circle(cp.asarray(J), N, Ny)
+        if P is not None:                                       # the circle through the point
+            K0 = shift(K0, cp.angle(P[:, [0, 2]]-1j*P[:, [1, 3]])/(2*np.pi))
+        Q0 = solve.circle_tunes(one_turn, K0)
+        if Ny == 1:
+            Q0[:, 1] = the_map.tunes[0] if name == 'y_axis' else the_map.tunes[1]
+    else:                                                       # the given spectra on the N x Ny grid
+        c, Q0 = start
+        m = np.arange(-B, B+1) % N
+        F = np.zeros((len(c), 2, N, Ny), complex)
+        F[:, :, m[:, None], m[None, :]] = c
+        z = np.fft.ifft2(F)*N*Ny
+        K0 = cp.asarray(np.stack([z[:, 0].real, -z[:, 0].imag, z[:, 1].real, -z[:, 1].imag], axis=1))
+        Q0 = cp.asarray(Q0)
     if pairs is None:                                           # no neighbours: the twist from the map
         local = None
     elif name == 'two_angles':
@@ -192,10 +248,10 @@ def solve_group(the_map, result, name, g, pairs, B, limit, log):
 
     def run(start, E=None, frozen=None):
         return solve.solve(one_turn, cp.asarray(J), N, B, local, micrometres, limit, resonance=resonance,
-                           steps=STEPS, start=start, E=E, frozen=frozen)
+                           steps=STEPS, start=start, E=E, frozen=frozen, point=P)
 
     K, Q, E, converged, last, steps, points = run((K0, Q0))
-    points += len(J)*N*Ny                                       # the circle tunes
+    points += len(J)*N*Ny if start is None else 0               # the circle tunes
 
     # retry: the tori not converged once more, from the nearest converged torus (actions set again); the converged
     # ones frozen, neighbours for the twist
@@ -207,7 +263,12 @@ def solve_group(the_map, result, name, g, pairs, B, limit, log):
         nearest = good[np.argmin(np.linalg.norm(r[good][None]-r[failed][:, None], axis=2), axis=1)]
         f, n = cp.asarray(failed), cp.asarray(nearest)
         K0, Q0 = K.copy(), Q.copy()
-        K0[f] = set_actions_and_origins(K[n], cp.asarray(J[failed]))
+        if P is None:
+            K0[f] = set_actions_and_origins(K[n], cp.asarray(J[failed]))
+        else:                                                   # origin at the grid point nearest to the point
+            distance = cp.sum((K[n]-P[f][:, :, None, None])**2, axis=1).reshape(len(failed), -1)
+            i, j = cp.unravel_index(cp.argmin(distance, axis=1), K.shape[-2:])
+            K0[f] = shift(K[n], cp.stack([i/K.shape[-2], j/K.shape[-1]], axis=1))
         Q0[f] = Q[n]
         K2, Q2, E2, converged2, last2, steps2, p = run((K0, Q0), E, cp.asarray(ok))
         K[f], Q[f], E[f], converged[f], last[f], steps[f] = K2[f], Q2[f], E2[f], converged2[f], last2[f], steps2[f]
@@ -222,6 +283,8 @@ def solve_group(the_map, result, name, g, pairs, B, limit, log):
         Q[:, 0] = cp.nan
     elif name == 'x_axis':
         Q[:, 1] = cp.nan
+    if P is not None:                                           # the actions of the tori found
+        result['J'][g] = solve.to_host(action(K))
     residual = solve.to_host(cp.abs(E).reshape(len(E), -1).max(axis=1))
     residual[~np.isfinite(residual)] = np.inf
     Q, c = solve.to_host(Q), spectra(K, result['band'])
