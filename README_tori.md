@@ -5,7 +5,7 @@ the spectra (`tori_functions/detect.py`) and the nonlinear distortion D (`tori_f
 
 ```python
 from tori_functions import plots
-plots.resonance_web(result, 'resonance_web.png')      # result: from launch_tori, or dict(np.load('tori.npz'))
+plots.resonance_web(result, 'resonance_web.png')      # result: from find_tori, or dict(np.load('tori.npz'))
 ```
 Figures: `plots.march_spectra`, `march_spectra_slider`, `resonance_web`, `resonance_lines`, `tori_2d` (x tori) and, for 4D tori,
 `plots4d.spectra_2d`, `resonance_maps`, `tori_slider`. Every resonance figure takes `method='spectra'` (default) or

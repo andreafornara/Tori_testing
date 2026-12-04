@@ -1,4 +1,4 @@
-"""A few tori at chosen actions (tori_at), here on the 4D Hénon map: their tunes and their shape.
+"""A few tori at chosen actions or through chosen points (find_tori), here on the 4D Hénon map: tunes and shape.
 Run it whole (python examples/one_torus.py) or cell by cell (# %%). Change only the Settings cell."""
 
 # %% Settings
@@ -7,8 +7,10 @@ START = None                                    # the element where the tori are
 GPU = 2                                         # GPU number, as in nvidia-smi
 EMITTANCE = None                                # None: unit coordinates (Hénon); a number: beam sigmas of this emittance [m]
 
-ACTIONS = [[4e-3, 2e-3],                        # (Jx, Jy) of every torus, J = r^2 / 2; Jy = 0: a torus on the x axis
-           [6e-3, 0.]]
+COORDINATES = 'actions'                         # 'actions': GRID holds (Jx, Jy) of every torus, J = r^2 / 2 (Jy = 0: a
+                                                # torus on the x axis); 'points': (x, px, y, py), the torus through it
+GRID = [[4e-3, 2e-3],
+        [6e-3, 0.]]
 HARMONICS = 81                                  # harmonics per plane (odd): |m| <= 40
 LIMIT = 1e-6                                    # converged when a Newton step moves the torus by less than this [um]
                                                 # (unit coordinates count as metres: a step of 1e-12)
@@ -22,16 +24,16 @@ sys.path.insert(0, str(REPO))
 import numpy as np
 import matplotlib.pyplot as plt
 from IPython.display import Image
-from tori_functions import load, tori_at
+from tori_functions import load, find_tori
 
 OUT = REPO/'results'/'one_torus'
 OUT.mkdir(parents=True, exist_ok=True)
 
 # %% Load the line
-the_map = load(REPO/LINE, device=GPU, nemitt=EMITTANCE, start=START)
+line = load(REPO/LINE, device=GPU, nemitt=EMITTANCE, start=START)
 
 # %% Find the tori
-result = tori_at(the_map, ACTIONS, HARMONICS, limit=LIMIT)
+result = find_tori(line, GRID, HARMONICS, um_limit=LIMIT, coordinates=COORDINATES)
 for J, Q, converged, steps in zip(result['J'], result['Q'], result['converged'], result['steps']):
     print(f'J = {J}: Q = {Q}, converged {converged} in {steps} Newton steps')
 
@@ -49,6 +51,9 @@ for t, c in enumerate(result['c']):
         ax.plot([], [], 'o', color=f'C{t}', label=f'J = {result["J"][t]}')
 for ax, plane in zip(axes, 'xy'):
     ax.set(xlabel=f'${plane}$', ylabel=f'$p_{plane}$', aspect='equal')
+if COORDINATES == 'points':                                   # the given points
+    for a, ax in enumerate(axes):
+        ax.plot(result['point'][:, 2*a], result['point'][:, 2*a+1], 'kx', ms=8)
 axes[0].legend(frameon=False)
 fig.savefig(OUT/'tori.png', dpi=110)
 plt.close(fig)

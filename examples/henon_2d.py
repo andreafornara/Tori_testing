@@ -20,16 +20,19 @@ REPO = next(p for p in [here, *here.parents] if (p/'tori_functions').is_dir())
 sys.path.insert(0, str(REPO))
 import numpy as np
 from IPython.display import Image
-from tori_functions import load, launch_tori, plots
+from tori_functions import load, find_tori, plots
 
 OUT = REPO/'results'/Path(LINE).stem
 OUT.mkdir(parents=True, exist_ok=True)
 
 # %% Load the line
-the_map = load(REPO/LINE, device=GPU, nemitt=EMITTANCE)
+line = load(REPO/LINE, device=GPU, nemitt=EMITTANCE)
 
 # %% Find the tori and save them
-result = launch_tori(the_map, N_TORI, HARMONICS, max_jx=MAX_R**2/2, limit=LIMIT)
+# the grid: one ray (one row) along the x axis, N_TORI tori, actions (Jx, Jy) = (r^2 / 2, 0)
+r = MAX_R*np.arange(1, N_TORI+1)/N_TORI
+grid = np.stack([r**2/2, 0*r], axis=1)[None]                         # (1, N_TORI, 2)
+result = find_tori(line, grid, HARMONICS, um_limit=LIMIT)
 np.savez(OUT/'tori.npz', **result)
 print(f'{result["converged"].sum()}/{len(result["r"])} converged, {result["seconds"]:.0f} s')
 

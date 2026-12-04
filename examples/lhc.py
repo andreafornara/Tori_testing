@@ -23,17 +23,22 @@ REPO = next(p for p in [here, *here.parents] if (p/'tori_functions').is_dir())
 sys.path.insert(0, str(REPO))
 import numpy as np
 from IPython.display import Image
-from tori_functions import load, launch_tori, plots, plots4d
+from tori_functions import load, find_tori, plots, plots4d
 
 OUT = REPO/'results'/f'{Path(LINE).stem}_{SIGMA}sigma'
 OUT.mkdir(parents=True, exist_ok=True)
 
 # %% Load the line (the first run on a GPU compiles the tracking kernel: about 15 min, then cached)
-the_map = load(REPO/LINE, device=GPU, nemitt=EMITTANCE, start=START)
+line = load(REPO/LINE, device=GPU, nemitt=EMITTANCE, start=START)
 
 # %% Find the tori and save them
-J = SIGMA**2/2                                  # r = sqrt(2 J) = SIGMA
-result = launch_tori(the_map, TORI_PER_RAY, HARMONICS, max_jx=J, max_jy=J, layout='fan', n_rays=RAYS, limit=LIMIT)
+# the grid: RAYS rays (rows) from the x axis to the y axis, TORI_PER_RAY tori on each, actions (Jx, Jy) = r^2 / 2
+phi = np.radians(np.linspace(0, 90, RAYS))
+ends = np.stack([np.cos(phi), np.sin(phi)], axis=1)
+ends[0, 1] = ends[-1, 0] = 0                                          # the axes exactly
+r = SIGMA*np.arange(1, TORI_PER_RAY+1)/TORI_PER_RAY
+grid = (r[None, :, None]*ends[:, None, :])**2/2                       # (RAYS, TORI_PER_RAY, 2)
+result = find_tori(line, grid, HARMONICS, um_limit=LIMIT)
 np.savez(OUT/'tori.npz', **result)
 print(f'{result["converged"].sum()}/{len(result["r"])} converged, {result["seconds"]:.0f} s')
 

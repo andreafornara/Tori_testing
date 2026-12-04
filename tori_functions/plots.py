@@ -1,4 +1,4 @@
-"""Figures of the tori of launch_tori.
+"""Figures of the tori of find_tori.
 
     march_spectra(result, path)          the spectra of the tori of one ray against the amplitude (PNG)
     march_spectra_slider(result, path)   two sliders, ray angle and amplitude: the march in amplitude along the ray

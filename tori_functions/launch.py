@@ -1,24 +1,23 @@
-"""Single invariant tori of a map, launched from circles, and their spectra. No foliation: every torus on its own.
+"""Single invariant tori of a map, from circles, and their spectra. No foliation: every torus on its own.
 
-    result = launch_tori(the_map, n_tori, n_frequencies, max_jx, max_jy=0., layout='diagonal', n_rays=7, limit=0.5)
-    result = tori_at(the_map, J, n_frequencies, limit=0.5)         the tori at given actions J (tori, 2), e.g. one
-    result = tori_at(the_map, P, n_frequencies, through=True)      the tori through given points P = (x, px[, y, py])
+    result = find_tori(line, grid, n_frequencies, um_limit=0.5, coordinates='actions')
 
-The tori start from the circles of the linear map, at amplitudes r_a = sqrt(2 J_a) equally spaced along rays from
-the origin (0 excluded), up to R_a = sqrt(2 max_J_a):
-    'diagonal'  one ray, n_tori tori up to (R_x, R_y)
-    'fan'       n_rays rays from the x axis (phi = 0) to the y axis (phi = 90 deg), n_tori tori per ray, up to the
-                ellipse (R_x cos phi, R_y sin phi)
-    'grid'      n_tori x n_tori tori (r_x, r_y); its diagonal is a ray
-Every torus is solved by the Newton of solve.py (newton_step.py, fourier.py), all tori of a group in one batch. The
-twist comes from the neighbouring tori of the layout; tori_at has no neighbours and takes it from the map instead.
-The groups:
+line: the loaded map (load). grid: one torus per entry of its last axis,
+    coordinates='actions'   (Jx, Jy): the torus at these actions
+    coordinates='points'    (x, px) or (x, px, y, py): the torus through this point, x = Re z_x(0), px = -Im z_x(0)
+                            (same in y), in the coordinates of the map; result['J'] is the action found
+Shapes: (2,) one torus; (tori, 2 or 4) separate tori; (rows, columns, 2) in actions: a lattice, whose rows are the
+rays of the figures (result['ray'] = row) and whose neighbours give the twist (otherwise it comes from the map, a few
+more map calls per torus and step).
+
+Every torus starts from the circle of the linear map at its actions (through its point) and is solved by the Newton
+of solve.py (newton_step.py, fourier.py), all tori of a group in one batch. The groups:
     two_angles  J_x > 0 and J_y > 0, on N x N angles
     x_axis      J_y = 0: one angle, y at rest, on N angles
     y_axis      J_x = 0: one angle, solved as an x_axis torus of the map with the planes x and y exchanged
 Its spectrum is c[a, B_x + m_x, B_y + m_y] of z_a = x_a - i px_a, |m| <= B = n_frequencies // 2; the grid has
 N = 3 B + 1 angles per plane (harmonics beyond B are cut at every step). A torus is converged when a Newton step moves
-it by less than `limit` micrometres (sqrt(dx^2 + dy^2), largest over the angles). The tori not converged start once
+it by less than `um_limit` micrometres (sqrt(dx^2 + dy^2), largest over the angles). The tori not converged start once
 more from the nearest converged torus (retry); a torus that still does not converge keeps its last torus and stays
 converged = False (the figures cross it in red).
 
@@ -40,69 +39,48 @@ RESONANCE_ROUNDOFF = 1e-3       # the same for a map exact to double precision (
 STEPS = 60                      # most Newton steps
 
 
-def launch_tori(the_map, n_tori, n_frequencies, max_jx, max_jy=0., layout='diagonal', n_rays=7, limit=.5, log=print):
-    """The tori and their spectra, a dict of arrays (np.savez(path, **result)):
+def find_tori(line, grid, n_frequencies, um_limit=.5, coordinates='actions', log=print):
+    """The tori of the grid (see the top of this file) and their spectra, a dict of arrays (np.savez(path, **result)):
         J, r      (tori, 2) actions and amplitudes sqrt(2J) (sigma)
-        ray, phi  (tori,) the ray of every torus (-1: none, grid) and its angle atan(r_y / r_x) in degrees
+        ray, phi  (tori,) the ray of every torus (row of a lattice, -1: none) and its angle atan(r_y / r_x) in degrees
         Q         (tori, 2) tunes (NaN for a plane at rest)
         c         (tori, 2, 2B_x+1, 2B_y+1) spectra of z_x and z_y; band = (B_x, B_y)
-        converged (tori,) the last Newton step moved the torus by less than limit [um]
+        converged (tori,) the last Newton step moved the torus by less than um_limit
         last_step_um, steps   the size of that last step [um] and the number of steps
         residual  (tori,) the largest invariance error |M(K) - K(theta + 2 pi Q)| over the angles (map units); for a
                   converged torus the error before its last step (not tracked again), so about the size of that step
+        point     (tori, 4) the points (coordinates='points')
         angles    angles per plane of the grid; seconds: the time taken; map_points: the points tracked
     and, for the tori not converged: failed, error, lost, failed_line, distance (see record).
 
-    limit [um]: the coordinates of a line without emittance (nemitt=None, the Henon lines) count as metres,
+    um_limit: the coordinates of a line without emittance (nemitt=None, the Henon lines) count as metres,
     1 um = 1e-6."""
     assert n_frequencies % 2 == 1, 'n_frequencies must be odd'
-    # The amplitudes of the tori, on a lattice of rows x columns: torus = row * columns + column
-    R = np.sqrt(2*np.array([max_jx, max_jy], dtype=float))
-    s = np.arange(1, n_tori+1)/n_tori
-    if layout == 'fan':
-        phi = np.linspace(0, 90, n_rays)
-        end = np.stack([R[0]*np.cos(np.radians(phi)), R[1]*np.sin(np.radians(phi))], axis=1)
-        end[0, 1], end[-1, 0] = 0, 0                                       # the axes exactly
-        r = (s[None, :, None]*end[:, None, :]).reshape(-1, 2)
-        ray = np.repeat(np.arange(n_rays), n_tori)
-        rows, columns = n_rays, n_tori                                     # a row is a ray
-    elif layout == 'grid':
-        r = np.stack(np.meshgrid(s*R[0], s*R[1], indexing='ij'), axis=-1).reshape(-1, 2)
-        ray = np.where(np.arange(n_tori**2) % (n_tori+1) == 0, 0, -1)    # the diagonal i = j
-        rows, columns = n_tori, n_tori
-    else:
-        r, ray = s[:, None]*R, np.zeros(n_tori, int)
-        rows, columns = 1, n_tori
-    return solved(the_map, r, ray, layout, n_frequencies//2, lattice_pairs(rows, columns), limit, log)
-
-
-def tori_at(the_map, J, n_frequencies, limit=.5, log=print, through=False):
-    """The tori at the actions J (tori, 2), any number of them (one torus: J = [[Jx, Jy]]), and their spectra: the same
-    dict as launch_tori, with layout 'points' and ray = -1. The tori are not neighbours of each other: the twist of
-    every torus comes from the map, by finite differences (solve.map_twist, 2 to 4 more map calls per point and step).
-
-    through=True: J holds points (x, px) or (x, px, y, py) in the coordinates of the map, and every torus passes through
-    its point, x = Re z_x(0), px = -Im z_x(0) (same in y); result['J'] is then the action found, result['point'] the
-    point."""
-    assert n_frequencies % 2 == 1, 'n_frequencies must be odd'
-    J, point = np.atleast_2d(np.asarray(J, dtype=float)), None
-    if through:
-        point = np.pad(J, ((0, 0), (0, 4-J.shape[1])))
+    assert coordinates in ('actions', 'points'), "coordinates: 'actions' or 'points'"
+    grid = np.asarray(grid, dtype=float)
+    flat = grid.reshape(-1, grid.shape[-1])
+    pairs, ray, point = None, np.full(len(flat), -1), None
+    if coordinates == 'points':
+        point = np.pad(flat, ((0, 0), (0, 4-flat.shape[1])))
         J = np.stack([point[:, 0]**2+point[:, 1]**2, point[:, 2]**2+point[:, 3]**2], axis=1)/2
-    r = np.sqrt(2*J)
-    return solved(the_map, r, np.full(len(r), -1), 'points', n_frequencies//2, None, limit, log, point)
+    else:
+        J = flat
+        if grid.ndim == 3:                                                  # a lattice: torus = row * columns + column
+            rows, columns = grid.shape[:2]
+            pairs, ray = lattice_pairs(rows, columns), np.repeat(np.arange(rows), columns)
+    return solved(line, np.sqrt(2*J), ray, n_frequencies//2, pairs, um_limit, log, point)
 
 
-def solved(the_map, r, ray, layout, B, pairs, limit, log, point=None):
-    """The result of launch_tori and tori_at: the tori of amplitudes r (tori, 2), group by group (two_angles, x_axis,
-    y_axis), harmonics up to B. pairs: the neighbours on the lattice of the layout, None for none. point (tori, 4): the
-    tori through these points (r: the first guess)."""
+def solved(the_map, r, ray, B, pairs, limit, log, point=None):
+    """The result of find_tori: the tori of amplitudes r (tori, 2), group by group (two_angles, x_axis, y_axis),
+    harmonics up to B. pairs: the neighbours on the lattice, None for none. point (tori, 4): the tori through these
+    points (r: the first guess)."""
     J = r*r/2
     band = [B if np.any(r[:, a] > 0) else 0 for a in range(2)]          # no angle in a plane: only m = 0
     result = dict(J=J, r=r, ray=ray, phi=np.degrees(np.arctan2(r[:, 1], r[:, 0])), Q=np.full((len(J), 2), np.nan),
                   c=np.zeros((len(J), 2, 2*band[0]+1, 2*band[1]+1), complex), residual=np.full(len(J), np.inf),
                   converged=np.zeros(len(J), bool), last_step_um=np.full(len(J), np.nan), steps=np.zeros(len(J), int),
-                  band=np.array(band), angles=3*B+1, layout=layout, limit_um=limit, noise=the_map.noise,
+                  band=np.array(band), angles=3*B+1, limit_um=limit, noise=the_map.noise,
                   tunes0=the_map.tunes, line=the_map.info['line'], unit='sigma' if the_map.info['nemitt'] else '')
     solve.use_gpu(the_map.device)
     clock = time.perf_counter()

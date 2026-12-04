@@ -25,7 +25,7 @@ sys.path.insert(0, str(REPO))
 import numpy as np
 import matplotlib.pyplot as plt
 from IPython.display import Image
-from tori_functions import load, launch_tori
+from tori_functions import load, find_tori
 from tori_functions.distortion import distortion, spectral_actions
 
 OUT = REPO/'results'/'distortion_comparison.png'
@@ -46,10 +46,15 @@ if missing:
     subprocess.run([sys.executable, str(REPO/'lattices'/'lhc'/'set_octupoles.py'), *missing], check=True)
 
 # %% Find the tori of every current and save them
-J = SIGMA**2/2                                  # r = sqrt(2 J) = sigma
+# the grid: RAYS rays (rows) from the x axis to the y axis, TORI_PER_RAY tori on each, actions (Jx, Jy) = r^2 / 2
+phi = np.radians(np.linspace(0, 90, RAYS))
+ends = np.stack([np.cos(phi), np.sin(phi)], axis=1)
+ends[0, 1] = ends[-1, 0] = 0                                          # the axes exactly
+r = SIGMA*np.arange(1, TORI_PER_RAY+1)/TORI_PER_RAY
+grid = (r[None, :, None]*ends[:, None, :])**2/2                       # (RAYS, TORI_PER_RAY, 2)
 for current in CURRENTS:
-    the_map = load(line_file(current), device=GPU, nemitt=EMITTANCE, start=START)
-    result = launch_tori(the_map, TORI_PER_RAY, HARMONICS, max_jx=J, max_jy=J, layout='fan', n_rays=RAYS, limit=LIMIT)
+    line = load(line_file(current), device=GPU, nemitt=EMITTANCE, start=START)
+    result = find_tori(line, grid, HARMONICS, um_limit=LIMIT)
     tori_file(current).parent.mkdir(parents=True, exist_ok=True)
     np.savez(tori_file(current), **result)
     print(f'{current} A: {result["converged"].sum()}/{len(result["r"])} converged, {result["seconds"]:.0f} s', flush=True)
