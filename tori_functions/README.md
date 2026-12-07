@@ -12,15 +12,16 @@ find_tori (launch.py)  ->  load (line.py): the xt.Line as a one-turn map on the 
           +->  solve (solve.py)  ->  step (newton_step.py)  ->  fourier.py
           |
           v
-      result dict
+      result dict  ->  resonances (resonances.py): the lines that drive the tori, from their spectra
 ```
 
 | File | What it does |
 |---|---|
 | `line.py` | `load`: takes a copy of the Xsuite line, finds its closed orbit and normalizing matrix, builds the GPU tracker. Returns the one-turn map in normalized coordinates (beam sigmas, or unit coordinates) |
-| `launch.py` | `find_tori`: load the line, decide where the tori start (circles of the linear map), solve them, retry those not converged once from a converged neighbour, and return the result dict |
+| `launch.py` | `find_tori`: load the line, decide where the tori start (circles of the linear map), solve them in batches that fit in the free GPU memory (`GPU_BYTES` per torus and point of its grid of angles), retry those not converged once from a converged neighbour, and return the result dict |
 | `solve.py` | the Newton loop: all the map calls, the stop rule (`um_limit`), which tori are converged or lost |
 | `newton_step.py` | one Newton step: the correction of the torus and of its tunes, harmonic by harmonic |
+| `resonances.py` | `resonances`: on the result of `find_tori`, the resonance lines that cross the tune footprint and their power on every torus (harmonics (1, 0) ± n and (0, 1) ± n relative to the linear harmonic). No map call |
 | `fourier.py` | operations on functions of the angles by FFT: shift by 2 pi Q, derivative, band cut, spectrum, actions |
 
 ## The Newton step, in short

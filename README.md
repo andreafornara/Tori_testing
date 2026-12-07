@@ -39,11 +39,19 @@ tori = find_tori(line, [[.5, 0., .3, 0.], [2., 0., 0., 0.]], 41, device=2, nemit
 | `um_limit` | stop rule [um]: a torus is converged when a Newton step moves it by less than this. Unit coordinates count as metres |
 | `coordinates` | `'actions'`: the torus at these actions (in sigmas J = r^2 / 2, so 6 sigma is J = 18); `'points'`: the torus through this point, x = Re z_x(0), px = -Im z_x(0) (same in y); `tori['J']` is then the action found |
 
-`grid` is one torus (`[Jx, Jy]`) or an array of tori in any order. The twist (how the tunes change with the actions)
+`grid` is one torus (`[Jx, Jy]`) or an array of any number of tori, in any order: they are solved in batches that fit
+in the free memory of the GPU, each batch a sector of neighbouring tori. The twist (how the tunes change with the actions)
 comes from the nearest tori of the grid, at no extra cost; a torus without two neighbours in independent directions
 (e.g. a single torus) takes it from the map, a few more map calls per step.
 
-It returns a dict of arrays (save it with `np.savez(path, **tori)`), one entry per torus:
+The resonance lines that drive the tori come after, from the spectra alone:
+
+```python
+from tori_functions import resonances
+res = resonances(tori, order=14)    # res['lines'] (L, 3): (nx, ny, p); res['power'] (tori, L): log10 power
+```
+
+`find_tori` returns a dict of arrays (save it with `np.savez(path, **tori)`), one entry per torus:
 
 | Key | Meaning |
 |---|---|
@@ -55,7 +63,8 @@ It returns a dict of arrays (save it with `np.savez(path, **tori)`), one entry p
 
 ## Examples
 
-Interactive scripts (`# %%` cells, VS Code or Jupyter), run from `examples/`: imports, the line, the tori, the plots
+Interactive scripts (`# %%` cells, VS Code or Jupyter), run from `examples/`: imports, the line, the tori, the resonances
+(4D only), the plots
 (shown inline and saved next to the script).
 
 | Script | What |

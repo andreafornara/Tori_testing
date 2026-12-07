@@ -23,14 +23,12 @@ Its spectrum is c[a, B_x + m_x, B_y + m_y] of z_a = x_a - i px_a, |m| <= B = n_f
 N = 3 B + 1 angles per plane (harmonics beyond B are cut at every step). A torus is converged when a Newton step moves
 it by less than `um_limit` micrometres (sqrt(dx^2 + dy^2), largest over the angles). The tori not converged start once
 more from the nearest converged torus (retry); a torus that still does not converge keeps its last torus and stays
-converged = False.
+converged = False. Any number of tori: each group is solved in batches that fit in the free memory of the GPU, each
+batch a sector of neighbouring tori.
 
-A torus that does not converge tells which resonance stopped it (record): the map is applied once to the torus, and the
-error of every harmonic, divided by its small divisor, is the largest on the harmonics linear harmonic +- n of a line
-n.Q = p.
+The resonances that drive the tori: resonances.py, on the result of find_tori.
 """
 import time
-from math import gcd
 import numpy as np
 from scipy.spatial import cKDTree
 from . import solve
@@ -43,6 +41,7 @@ RESONANCE_ROUNDOFF = 1e-3       # the same for a map exact to double precision (
                                 # near high-order lines (4D) do not converge; 1e-3 leaves their resonant harmonics
                                 # less accurate (relative power up to 1e-11)
 STEPS = 60                      # most Newton steps
+GPU_BYTES = 600                 # GPU memory per torus and per point of its grid of angles (measured about 370 on LHC)
 
 
 def find_tori(line, grid, n_frequencies, device=2, nemitt=2.5e-6, start=None, um_limit=.5, coordinates='actions',
@@ -58,7 +57,6 @@ def find_tori(line, grid, n_frequencies, device=2, nemitt=2.5e-6, start=None, um
                   converged torus the error before its last step (not tracked again), so about the size of that step
         point     (tori, 4) the points (coordinates='points')
         angles    angles per plane of the grid; seconds: the time taken; map_points: the points tracked
-    and, for the tori not converged: failed, error, lost, failed_line, distance (see record).
 
     um_limit: the coordinates of a line without emittance (nemitt=None, the Henon lines) count as metres,
     1 um = 1e-6."""
@@ -93,10 +91,19 @@ def solved(the_map, r, ray, B, limit, log, point=None):
     groups = dict(two_angles=np.flatnonzero((J[:, 0] > 0) & (J[:, 1] > 0)),
                   x_axis=np.flatnonzero((J[:, 0] > 0) & (J[:, 1] == 0)),
                   y_axis=np.flatnonzero((J[:, 0] == 0) & (J[:, 1] > 0)))
+    # Batches that fit in the free GPU memory, each a sector of neighbouring tori (by angle, then amplitude)
+    free = solve.np.cuda.Device().mem_info[0]
     points = 0
     for name, g in groups.items():
-        if len(g):
-            points += solve_group(the_map, result, name, g, B, limit, log, point)
+        if len(g) == 0:
+            continue
+        per_torus = GPU_BYTES*(3*B+1)**(2 if name == 'two_angles' else 1)
+        batches = int(np.ceil(len(g)*per_torus/(.9*free)))
+        if batches > 1:
+            log(f'{name}: {len(g)} tori in {batches} batches ({free/1e9:.1f} GB free on the GPU)')
+        g = g[np.lexsort((np.hypot(r[g, 0], r[g, 1]), result['phi'][g]))]
+        for part in np.array_split(g, batches):
+            points += solve_group(the_map, result, name, part, B, limit, log, point)
     if point is not None:
         points += off_axis(the_map, result, point, B, limit, log)
         result['point'], result['r'] = point, np.sqrt(2*np.maximum(result['J'], 0))     # the actions found
@@ -105,9 +112,6 @@ def solved(the_map, r, ray, B, limit, log, point=None):
     result['map_points'] = points
     log(f'{len(J)} tori ({result["converged"].sum()} converged) on {3*B+1} angles per plane in '
         f'{result["seconds"]:.0f} s, {points/1e6:.1f} M map points')
-    clock = time.perf_counter()
-    record(the_map, result)
-    result['record_seconds'] = time.perf_counter()-clock
     return result
 
 
@@ -326,62 +330,3 @@ def spectra(K, band):
     c[:, 1, band[0]-bx:band[0]+bx+1, band[1]-by:band[1]+by+1] = cy[:, rows, columns]
     return c
 
-
-def error_spectra(the_map, c, Q, points):
-    """The invariance error of the tori (c, Q), harmonic by harmonic: the map is applied once on `points` angles per plane,
-    E[t, a, B + m_x, B + m_y] = spectrum of (z_a after the map) - c[t, a, m] exp(2 pi i m.Q).
-    A lost particle counts as no error at its point. Returns E and the number of points lost of every torus."""
-    B = c.shape[-1]//2
-    m = np.arange(-B, B+1)
-    index = (slice(None), slice(None))+np.ix_(m % points, m % points)
-    F = np.zeros((len(c), 2, points, points), complex)
-    F[index] = c
-    z = np.fft.ifftn(F, axes=(2, 3))*points**2                               # the torus on the grid of angles
-    x, px, y, py = map(solve.to_host, the_map.one_turn(z[:, 0].real, -z[:, 0].imag, z[:, 1].real, -z[:, 1].imag))
-    image = np.stack([x-1j*px, y-1j*py], axis=1)
-    F[index] = c*np.exp(2j*np.pi*(Q[:, 0, None, None]*m[None, :, None]+Q[:, 1, None, None]*m[None, None, :]))[:, None]
-    error = image-np.fft.ifftn(F, axes=(2, 3))*points**2                     # after the map - rotated by the tunes
-    lost = np.isnan(error)
-    error[lost] = 0
-    return (np.fft.fftn(error, axes=(2, 3))/points**2)[index], lost.sum(axis=(1, 2, 3))//2
-
-
-def named_line(Q, E):
-    """The line (n_x, n_y, p) that a torus not converged names: of all the lines n.Q = p with the four harmonics
-    linear harmonic +- n inside the band, the one with the largest error / small divisor on these four."""
-    B = E.shape[-1]//2
-    m = np.arange(-B, B+1)
-    mx, my = np.meshgrid(m, m, indexing='ij')
-    vx, vy = np.stack([mx-1, mx]), np.stack([my, my-1])                     # m - the linear harmonic
-    divisor = 2*np.abs(np.sin(np.pi*(vx*Q[0]+vy*Q[1])))
-    divisor[(vx == 0) & (vy == 0)] = np.inf
-    far = np.abs(mx)+np.abs(my) >= B+8                                       # the far corner of the band: only noise
-    size = np.abs(E)/divisor
-    size[np.abs(E) < 5*np.median(np.abs(E)[:, far])] = 0                     # an error at the noise level says nothing
-    best, line = -1., None
-    for nx in range(B):
-        for ny in range(-B+1, B):
-            p = int(np.round(nx*Q[0]+ny*Q[1]))
-            if (nx > 0 or ny > 0) and gcd(gcd(nx, abs(ny)), abs(p)) == 1:
-                score = sum(size[a, B+e[0]+s*nx, B+e[1]+s*ny]**2 for a, e in enumerate(((1, 0), (0, 1))) for s in (1, -1))
-                if score > best:
-                    best, line = score, (nx, ny, p)
-    return line
-
-
-def record(the_map, result):
-    """What the tori not converged (with two angles) tell, added to the result:
-        failed    (k,) the tori                         error        (k, 2, 2B+1, 2B+1) their invariance error (error_spectra)
-        lost      (k,) points with a lost particle      failed_line  (k, 3) the line (n_x, n_y, p) they name (named_line)
-        distance  (k,) n.Q - p of the line"""
-    usable = np.all(result['J'] > 0, axis=1) & np.all(np.isfinite(result['Q']), axis=1) & \
-        np.all(np.isfinite(result['c']), axis=(1, 2, 3))
-    failed = np.flatnonzero(~result['converged'] & usable)
-    B = result['c'].shape[-1]//2
-    result.update(failed=failed, error=np.zeros((0, 2, 2*B+1, 2*B+1), complex), lost=np.zeros(0, int),
-                  failed_line=np.zeros((0, 3), int), distance=np.zeros(0))
-    if len(failed):
-        points = 2*(2*B+1)+1                                    # 2 x the harmonics of the band, odd
-        result['error'], result['lost'] = error_spectra(the_map, result['c'][failed], result['Q'][failed], points)
-        result['failed_line'] = np.array([named_line(Q, E) for Q, E in zip(result['Q'][failed], result['error'])])
-        result['distance'] = np.sum(result['Q'][failed]*result['failed_line'][:, :2], axis=1)-result['failed_line'][:, 2]

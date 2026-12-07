@@ -2,3 +2,4 @@
 import os
 os.environ.setdefault('CUDA_DEVICE_ORDER', 'PCI_BUS_ID')        # GPUs numbered as in nvidia-smi
 from .launch import find_tori
+from .resonances import resonances
