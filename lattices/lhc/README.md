@@ -11,10 +11,9 @@ export PYTHONPATH=/eos/user/a/afornara/25_11_18_sorting/xmask
 Build time on lxplus: about 70 s per line on the CPU (67 s alone; 75-80 s with three builds in parallel at 2 threads
 each). Loading the collider takes about 10 s of that.
 
-`set_octupoles.py 50 100 150 200 250 300` writes `lhc_top_b1_oct<I>.json` from the 0 A line, without the collider
-(no EOS, about 40 s per line on the CPU): it sets `i_oct_b1` (positive polarity here), then re-matches Q and Q' in 4D
-with `dqx/dqy.b1_op` and `dqpx/dqpy.b1_op`. Result for every current: Q = (62.31, 60.32), Q' = (5.00, 6.00),
-c- = 4.5-5.5e-5, so no coupling correction is needed.
+Other octupole currents: `examples/lhc.py` loads the 0 A line, sets `i_oct_b1` (positive polarity here) and
+re-matches Q and Q' in 4D with `dqx/dqy.b1_op` and `dqpx/dqpy.b1_op` (about 40 s on the CPU). Result for 50-300 A:
+Q = (62.31, 60.32), Q' = (5.00, 6.00), c- = 4.5-5.5e-5, so no coupling correction is needed.
 
 ## Recipe
 

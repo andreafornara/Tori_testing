@@ -44,7 +44,7 @@ fi
 
 # 5. Smoke test: imports, GPU, the 4D Henon line tracked on CPU and on GPU
 CUDA_VISIBLE_DEVICES=$GPU CUPY_CACHE_DIR="$PREFIX/cupy_cache" \
-"$PREFIX/bin/python" - "$REPO/lattices/henon/henon_4d_q0.2071_0.28.json" <<'EOF'
+"$PREFIX/bin/python" - <<'EOF'
 import sys
 import numpy as np, scipy, matplotlib, cupy as cp
 import xobjects as xo, xtrack as xt, xpart, xdeps, xmask
@@ -54,10 +54,14 @@ print('python', sys.version.split()[0], '| numpy', np.__version__, '| scipy', sc
 print('GPU:', cp.cuda.runtime.getDeviceProperties(0)['name'].decode(),
       '| CUDA runtime', cp.cuda.runtime.runtimeGetVersion(), '| driver', cp.cuda.runtime.driverGetVersion())
 
+R = np.eye(6)                                           # the 4D Henon map: a sextupole kick and a rotation
+for i, q in ((0, .2071), (2, .28)):
+    R[i:i+2, i:i+2] = [[np.cos(2*np.pi*q), np.sin(2*np.pi*q)], [-np.sin(2*np.pi*q), np.cos(2*np.pi*q)]]
 coords = dict(x=np.linspace(.01, .1, 10), px=np.linspace(0, .05, 10), y=np.linspace(.05, 0, 10), py=np.zeros(10))
 result = {}
 for name, context in (('CPU', xo.ContextCpu()), ('GPU', xo.ContextCupy(device=0))):
-    line = xt.Line.from_json(sys.argv[1])
+    line = xt.Line(elements=[xt.Multipole(knl=[0, 0, -2]), xt.FirstOrderTaylorMap(m1=R)], element_names=['kick', 'rot'])
+    line.particle_ref = xt.Particles(mass0=xt.PROTON_MASS_EV, q0=1, p0c=450e9)
     line.freeze_longitudinal(True)
     line.build_tracker(_context=context)
     particles = line.build_particles(**coords, zeta=0., delta=0.)

@@ -19,7 +19,7 @@ Core:
     rest_plane_step(...)            correction of the y plane at rest (one angle)
 After the step:
     set_actions_and_origins(K, J)   set the actions to J and the angle origins to zero
-    set_point(K, point)             or: move the tori so that K(0) = point (the torus through a point)
+    aim(K, phi, point)              the tori through points: angle of the point and change of the actions
 """
 import numpy
 from .fourier import fourier, shift, derivative, cut, harmonics, coefficients, action
@@ -108,19 +108,31 @@ def twist(K, Q, V, W):
 
 
 def neighbour_twist(K, image, Q, pairs, t):
-    """Twist T (len(t), 2, 2, 1, Nx, Ny) of the tori t, from their neighbouring tori (no map call): in each direction
-    d (along the ray, across the rays)
+    """Twist T (len(t), 2, 2, 1, Nx, Ny) of the tori t, from their neighbouring tori (no map call): in each of the two
+    directions d
 
         V_d = K[plus] - K[minus]
         W_d = M(K[plus]) - M(K[minus])
 
-    image: M(K) of all tori. pairs: (tori, 2, 2), indices of the (minus, plus) neighbours. See twist."""
+    image: M(K), needed for the neighbours of t. pairs: (tori, 2, 2), indices of the (minus, plus) neighbours. All
+    tori have their angle origins at zero (set_actions_and_origins), so the neighbours are aligned. See twist."""
     V, W = [], []
-    for d in range(2):                                      # along the ray, across the rays
+    for d in range(2):
         minus, plus = pairs[t, d, 0], pairs[t, d, 1]
         V.append(K[plus]-K[minus])
         W.append(image[plus]-image[minus])
     return twist(K[t], Q[t], V, W)
+
+
+def origins(K):
+    """The angle origins (tori, 2) of the tori K: the phases of their main harmonics, (1, 0) of z_x and (0, 1) of z_y
+    (0 with one angle); set_actions_and_origins puts them at 0, and a point at angle phi goes to phi + origins."""
+    cx, cy = coefficients(K)
+    a = np.zeros((len(K), 2))
+    a[:, 0] = np.angle(cx[:, 1, 0])
+    if K.shape[-1] > 1:
+        a[:, 1] = np.angle(cy[:, 0, 1])
+    return a
 
 
 # ------------------------------ core: the Newton correction ---------------------------------------------------------
@@ -282,28 +294,21 @@ def set_actions_and_origins(K, J):
     return K_new
 
 
-def set_point(K, point):
-    """The same tori K moved so that K(0) = point (tori, 4), instead of set_actions_and_origins: the origins a and
-    actions b from  a_x L_x(0) + a_y L_y(0) + b_x N_x(0) + b_y N_y(0) = point - K(0)  (one angle: a_x, b_x from x, px),
-    then the origins moved exactly and only the main harmonics resized, as in set_actions_and_origins (the next Newton
-    step brings the rest). Returns the moved tori and b (tori, 2)."""
-    L, Nn = frame(K)
-    A = np.stack([v[:, :, 0, 0] for v in (L[0], L[1], Nn[0], Nn[1])], axis=2)     # (tori, 4, 4) at theta = 0
-    miss = point-K[:, :, 0, 0]
-    one_angle = K.shape[-1] == 1
+def aim(K, phi, point):
+    """The tori through points: the angle phi (tori, 2) of the point on each torus K and the change dJ (tori, 2) of
+    its actions that bring K(phi) to the point, to first order,
+
+        a_x L_x + a_y L_y + dJ_x N_x + dJ_y N_y = point - K(phi)        all at theta = phi
+
+    (one angle: a_x, dJ_x from x, px). Returns phi + a and dJ. The torus itself is not changed here:
+    set_actions_and_origins(K, J + dJ) then resizes its main harmonics (the next Newton step brings the rest)."""
+    at = shift(K, phi/(2*np.pi))                        # at(theta) = K(theta + phi): the point at theta = 0
+    L, Nn = frame(at)
+    A = np.stack([v[:, :, 0, 0] for v in (L[0], L[1], Nn[0], Nn[1])], axis=2)     # (tori, 4, 4) at the point
+    miss = point-at[:, :, 0, 0]
     xi = np.zeros((len(K), 4))
-    if one_angle:
+    if K.shape[-1] == 1:
         xi[:, [0, 2]] = np.linalg.solve(A[:, :2][:, :, [0, 2]], miss[:, :2, None])[..., 0]
     else:
         xi = np.linalg.solve(A, miss[:, :, None])[..., 0]
-    a, b = xi[:, :2], xi[:, 2:]
-    points = K.shape[-2]*K.shape[-1]
-    cx, cy = coefficients(shift(K, a/(2*np.pi)))
-    size_x = np.abs(cx[:, 1, 0])
-    cx[:, 1, 0] *= np.sqrt(np.maximum(size_x**2+2*b[:, 0], 0))/size_x
-    if not one_angle:
-        size_y = np.abs(cy[:, 0, 1])
-        cy[:, 0, 1] *= np.sqrt(np.maximum(size_y**2+2*b[:, 1], 0))/size_y
-    zx = np.fft.ifft2(cx)*points
-    zy = np.fft.ifft2(cy)*points
-    return np.stack([zx.real, -zx.imag, zy.real, -zy.imag], axis=1), b
+    return phi+xi[:, :2], xi[:, 2:]

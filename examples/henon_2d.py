@@ -1,55 +1,39 @@
-"""Invariant tori of the 2D Hénon map: 500 tori along the x axis, their spectra and resonances.
-Run it whole (python examples/henon_2d.py) or cell by cell (# %%). Change only the Settings cell."""
-
-# %% Settings
-LINE = 'lattices/henon/henon_2d_q0.2071.json'   # the line, from the repository folder (also henon_2d_q0.218.json)
-GPU = 2                                         # GPU number, as in nvidia-smi
-EMITTANCE = None                                # None: unit coordinates (Hénon); a number: beam sigmas of this emittance [m]
-
-N_TORI = 500                                    # tori, equally spaced in amplitude r = sqrt(2 J) along the x axis
-MAX_R = .37                                     # largest amplitude
-HARMONICS = 511                                 # harmonics per plane (odd): |m| <= 255
-LIMIT = 1e-6                                    # converged when a Newton step moves the torus by less than this [um]
-                                                # (unit coordinates count as metres: a step of 1e-12)
-
-# %% Paths and imports
-import sys
-from pathlib import Path
-here = Path(__file__).resolve().parent if '__file__' in globals() else Path.cwd()
-REPO = next(p for p in [here, *here.parents] if (p/'tori_functions').is_dir())
-sys.path.insert(0, str(REPO))
+# %% 2D Hénon map: 1000 tori by action and 1000 tori through (x, px) points. Run from examples/, cell by cell.
+import sys; sys.path.insert(0, '..')                    # the repository
 import numpy as np
-from IPython.display import Image
-from tori_functions import load, find_tori, plots
+import matplotlib.pyplot as plt
+import xtrack as xt
+from tori_functions import find_tori
 
-OUT = REPO/'results'/Path(LINE).stem
-OUT.mkdir(parents=True, exist_ok=True)
+# %% The line: one turn is the kick px += x^2 (thin sextupole) and a rotation by Q = 0.2071 (y stays at rest)
+R = np.eye(6)
+for i, q in ((0, .2071), (2, .28)):
+    c, s = np.cos(2*np.pi*q), np.sin(2*np.pi*q)
+    R[i:i+2, i:i+2] = [[c, s], [-s, c]]
+line = xt.Line(elements=[xt.Multipole(knl=[0, 0, -2]), xt.FirstOrderTaylorMap(m1=R)], element_names=['kick', 'rot'])
+line.particle_ref = xt.Particles(mass0=xt.PROTON_MASS_EV, q0=1, p0c=450e9)     # any reference: the map is in x, px
 
-# %% Load the line
-line = load(REPO/LINE, device=GPU, nemitt=EMITTANCE)
+# %% Tori by action: 1000 tori on the x axis, amplitude r = sqrt(2 J) up to 0.37
+r = .37*np.arange(1, 1001)/1000
+by_action = find_tori(line, np.stack([r**2/2, 0*r], axis=1), 511, device=2, nemitt=None, um_limit=1e-6)
 
-# %% Find the tori and save them
-# the grid: one ray (one row) along the x axis, N_TORI tori, actions (Jx, Jy) = (r^2 / 2, 0)
-r = MAX_R*np.arange(1, N_TORI+1)/N_TORI
-grid = np.stack([r**2/2, 0*r], axis=1)[None]                         # (1, N_TORI, 2)
-result = find_tori(line, grid, HARMONICS, um_limit=LIMIT)
-np.savez(OUT/'tori.npz', **result)
-print(f'{result["converged"].sum()}/{len(result["r"])} converged, {result["seconds"]:.0f} s')
+# %% Tori through points: 1000 points (x, px), uniform in the disk of radius 0.37
+rng = np.random.default_rng(0)
+a, phi = .37*np.sqrt(rng.uniform(size=1000)), rng.uniform(0, 2*np.pi, 1000)
+points = np.stack([a*np.cos(phi), a*np.sin(phi)], axis=1)
+by_point = find_tori(line, points, 511, device=2, nemitt=None, um_limit=1e-6, coordinates='points')
 
-# %% Figures, from the saved tori (the cells above can be skipped)
-result = dict(np.load(OUT/'tori.npz'))
-
-# %% Resonances: the resonant tori in phase space and the harmonics m Q mod 1
-plots.resonance_web(result, OUT/'resonance_web.png')
-Image(OUT/'resonance_web.png')
-
-# %% Spectra of all the tori against the amplitude
-plots.march_spectra(result, OUT/'march_spectra.png')
-Image(OUT/'march_spectra.png')
-
-# %% Spectra, HTML: open it in a browser
-plots.march_spectra_slider(result, OUT/'march_spectra.html')
-
-# %% Tori in phase space
-plots.tori_2d(result, OUT/'tori.png')
-Image(OUT/'tori.png')
+# %% Plots: the tori in (x, px) coloured by their tune, x = Re z and px = -Im z with z = sum_m c_m e^{i m theta};
+# red x: not converged (at its action on the x axis, or at its point)
+fig, axes = plt.subplots(1, 2, figsize=(13, 6), sharex=True, sharey=True, layout='constrained')
+asked = (np.stack([r, 0*r], axis=1), points)
+for ax, tori, start, title in zip(axes, (by_action, by_point), asked, ('by action', 'through points')):
+    ok = tori['converged']
+    B = tori['band'][0]
+    z = tori['c'][ok, 0, :, 0]@np.exp(1j*np.outer(np.arange(-B, B+1), np.linspace(0, 2*np.pi, 513)))
+    curves = ax.scatter(z.real, -z.imag, c=np.repeat(tori['Q'][ok, :1], 513, axis=1), s=.05, vmin=.201, vmax=.2071)
+    ax.plot(*start[~ok].T, 'x', color='red')
+    ax.set(aspect='equal', xlabel='x', title=f'{title}: {ok.sum()}/{len(ok)} converged, {tori["seconds"]:.0f} s')
+axes[0].set_ylabel('px')
+fig.colorbar(curves, ax=axes, label='Q', shrink=.8)
+fig.savefig('henon_2d.png', dpi=150)

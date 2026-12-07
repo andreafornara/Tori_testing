@@ -24,7 +24,7 @@ import numpy
 from . import fourier
 from . import newton_step
 from .fourier import shift, cut
-from .newton_step import frame, twist, neighbour_twist, step, set_actions_and_origins, set_point
+from .newton_step import frame, twist, neighbour_twist, step, set_actions_and_origins, aim
 np = numpy                                  # numpy, or cupy after use_gpu
 POINTS = 4_000_000                          # grid points per Newton update (GPU memory): more tori go in parts
 STEP = 1e-4                                 # map_twist: the change of action, relative to Jx + Jy
@@ -130,57 +130,72 @@ def update_error(one_turn, K, Q, E, track):
     return E
 
 
-def newton_update(one_turn, K, Q, E, J, pairs, t, band, resonance, point=None):
-    """New tori k and tunes q of the tori t after one Newton step. No map call, unless pairs is None: then the twist
-    comes from the map (map_twist).
+def newton_update(one_turn, K, Q, E, J, pairs, by_map, t, band, resonance, point=None, phi=None):
+    """New tori k and tunes q of the tori t after one Newton step, with the actions J and the angle origins at zero.
+    The twist comes from the neighbours (pairs), or from the map (map_twist, the only map calls here) for the tori
+    where by_map is True.
 
-    point (tori, 4): the tori through these points (set_point), the tunes moved by mean(T) dJ / (2 pi); also returned:
-    the tori and tunes of the Newton step alone, for the tori that stop.
+    point, phi (tori, 4), (tori, 2): the tori through these points, at the angles phi. Then also returned, for the
+    tori t (aim): the tori and tunes moved to the point (actions J + dJ, tunes by mean(T) dJ / (2 pi)), the new
+    angles and dJ; None without points.
 
-    K, Q, E are passed for all tori, since the twist needs the neighbours of t. The tori t go in parts of at most
-    POINTS grid points, to stay within the GPU memory."""
-    image = E+shift(K, Q)                                       # M(K), from E = M(K) - K(theta + 2 pi Q)
+    K, Q, E are passed for all tori, since the twist needs the neighbours of t; M(K) is formed for these neighbours
+    only. The tori t go in parts of at most POINTS grid points, to stay within the GPU memory."""
+    image = None
+    if pairs is not None:                                       # M(K) = E + K(theta + 2 pi Q) of the neighbours
+        need = pairs[t]
+        need = np.unique(need[need >= 0])
+        image = np.zeros_like(K)
+        image[need] = E[need]+shift(K[need], Q[need])
     k = np.empty((len(t),)+K.shape[1:])
     q = np.empty((len(t), 2))
-    k_newton, q_newton = (None, None) if point is None else (np.empty_like(k), np.empty_like(q))
+    aimed = None if point is None else (np.empty_like(k), np.empty_like(q), np.empty_like(q), np.empty_like(q))
     size = max(1, POINTS//(K.shape[-2]*K.shape[-1]))            # tori per part
     for i in range(0, len(t), size):
-        part = t[i:i+size]
-        if pairs is None:                                       # no neighbours: the twist from the map
+        part, s = t[i:i+size], slice(i, i+size)
+        alone = by_map[part]                                    # the twist from the map
+        if alone.all():
             T = map_twist(one_turn, K[part], Q[part], J[part])
         else:
             T = neighbour_twist(K, image, Q, pairs, part)
+            if alone.any():
+                T[alone] = map_twist(one_turn, K[part[alone]], Q[part[alone]], J[part[alone]])
         dK, dQ = step(K[part], Q[part], E[part], T, band, resonance)
-        if point is None:
-            k[i:i+size] = set_actions_and_origins(K[part]+dK, J[part])
-        else:
-            k_newton[i:i+size], q_newton[i:i+size] = K[part]+dK, Q[part]+dQ
-            k[i:i+size], dJ = set_point(K[part]+dK, point[part])
+        k[s] = set_actions_and_origins(K[part]+dK, J[part])
+        q[s] = Q[part]+dQ
+        if point is not None:
+            k_point, q_point, phi_new, dJ = aimed
+            phi_new[s], dJ[s] = aim(k[s], phi[part], point[part])
+            k_point[s] = set_actions_and_origins(k[s], J[part]+dJ[s])
             T_mean = np.mean(T, axis=(-2, -1))[..., 0]          # (tori, 2, 2), 2 pi dQ/dJ
-            dQ = dQ+np.einsum('tab,tb->ta', T_mean, dJ)/(2*np.pi)
-        q[i:i+size] = Q[part]+dQ
-    return k, q, k_newton, q_newton
+            q_point[s] = q[s]+np.einsum('tab,tb->ta', T_mean, dJ[s])/(2*np.pi)
+    return k, q, aimed
 
 
 # ------------------------------ the loop ----------------------------------------------------------------------------
 
 def solve(one_turn, J, N, band, pairs, size, limit, resonance=1e-8, steps=60, start=None, E=None, frozen=None,
-          point=None):
-    """Tori of actions J (tori, 2) on an N x N grid, harmonics up to band. point (tori, 4): the tori through these
-    points instead, K(0) = point (J: first guess).
+          point=None, phi=None):
+    """Tori of actions J (tori, 2) on an N x N grid, harmonics up to band; every torus keeps its angle origins at zero
+    (set_actions_and_origins).
+
+    point, phi (tori, 4), (tori, 2): the tori through these points instead: K(phi) = point, phi the angles of the
+    points on the tori (J, phi: first guesses). Every step moves phi and J to the point (aim).
 
     A torus is converged when a step moves it by less than limit, measured by size (one number per torus); that
     last step is not tracked. A torus with NaN in its error (particles lost), or with an error larger than itself
     (diverged), stops before that step and is not converged.
 
     pairs: neighbours used for the twist; None: the twist from the map (map_twist), for tori without neighbours.
+    A step with the neighbour twist that does not lower the error of a torus is undone, and that torus goes on with
+    the twist from the map.
     start: (K, Q) to start from instead of the circles (and its grid instead of N x N).
     frozen: tori kept as they are, used only as neighbours; E holds their error so they are not tracked again.
 
-    Returns K, Q, E, converged, last step size, steps taken, and the number of map points used."""
-    J = np.asarray(J, dtype=float)
+    Returns K, Q, E, converged, last step size, steps taken, and phi (None without points)."""
+    J = np.array(J, dtype=float)                    # a copy: the tori through points change their actions
+    phi = None if phi is None else np.array(phi, dtype=float)
     n = len(J)
-    tracked = (n if start is None else 0)+(n if E is None else int(np.sum(~frozen)))   # tori tracked before the loop
     K, Q = initial_tori(one_turn, J, N, band, start)
     if E is None:
         E = error(one_turn, K, Q)                   # track every torus
@@ -190,37 +205,48 @@ def solve(one_turn, J, N, band, pairs, size, limit, resonance=1e-8, steps=60, st
     converged = np.zeros(n, dtype=bool)
     last = np.full(n, np.nan)                       # size of the last step
     taken = np.zeros(n, dtype=int)                  # number of steps
+    by_map = np.ones(n, dtype=bool) if pairs is None else pairs[:, 0, 1] < 0   # twist from the map
     for _ in range(steps):
         t = np.flatnonzero(active)                  # tori to update now
         if not len(t):
             break
-        k, q, k_newton, q_newton = newton_update(one_turn, K, Q, E, J, pairs, t, band, resonance, point)
-        if pairs is None:                           # the twist from the map: 2 map calls per direction
-            tracked += len(t)*(2 if K.shape[-1] == 1 else 4)
-        moved = size(k-K[t])                        # how far each torus moved
-        stop = moved < limit                        # converged
-        if point is not None:                       # a torus that stops keeps the Newton step alone (K(0) within limit)
-            k[stop], q[stop] = k_newton[stop], q_newton[stop]
+        k, q, aimed = newton_update(one_turn, K, Q, E, J, pairs, by_map, t, band, resonance, point, phi)
+        if point is None:
+            moved = size(k-K[t])                    # how far each torus moved
+            stop = moved < limit                    # converged
+        else:                                       # with the move to the point; a torus that stops keeps the
+            k_point, q_point, phi_t, dJ = aimed     # Newton step alone (its point within limit)
+            moved = size(k_point-K[t])
+            stop = moved < limit
+            k[~stop], q[~stop] = k_point[~stop], q_point[~stop]
         # Error of the new tori. The converged ones are not tracked: they keep the old image
         # M(K) = E + K(theta + 2 pi Q), so e = M(K) - k(theta + 2 pi q), which is fine because k is within limit
         # of K. The others are tracked.
         e = E[t]+shift(K[t], Q[t])-shift(k, q)
         e = update_error(one_turn, k, q, e, ~stop)
-        tracked += int(np.sum(~stop))
         # Lost: NaN in the error (particles lost), or an error larger than the torus itself (Newton diverged; a map
         # without aperture, like Henon, loses no particle). NaN fails the comparison, so it counts as lost.
         largest_error = np.max(np.abs(e).reshape(len(e), -1), axis=1)
         largest_torus = np.max(np.abs(k).reshape(len(k), -1), axis=1)
         lost = ~(largest_error < largest_torus)
+        # The neighbour twist was too poor if the error did not go down: undo the step, go on with the map twist.
+        before = np.max(np.abs(E[t]).reshape(len(t), -1), axis=1)
+        retry = ~by_map[t] & ~stop & ~(largest_error < before)
+        by_map[t[retry]] = True
+        lost[retry], stop[retry] = True, False      # discarded below, but kept active
         # three cases:
-        # lost:            discard the new torus, stop, not converged
+        # lost:            discard the new torus, stop, not converged (retry: kept active)
         # kept, stop:      keep the new torus, converged
         # kept, not stop:  keep the new torus, step again
         kept = t[~lost]
         K[kept], Q[kept], E[kept] = k[~lost], q[~lost], e[~lost]
         last[kept] = moved[~lost]
         taken[kept] += 1
+        if point is not None:                       # the angles of the points, and the actions of the moved tori
+            phi[kept] = phi_t[~lost]
+            go = ~lost & ~stop
+            J[t[go]] = J[t[go]]+dJ[go]
         converged[t[~lost & stop]] = True
-        active[t[lost]] = False                         # stop the lost ones
+        active[t[lost & ~retry]] = False                # stop the lost ones
         active[t[stop]] = False                         # stop the converged ones
-    return K, Q, E, converged, last, taken, tracked*K.shape[-2]*K.shape[-1]
+    return K, Q, E, converged, last, taken, phi

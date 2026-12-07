@@ -1,4 +1,4 @@
-"""The one-turn map of an Xsuite line (.json) in normalized coordinates, tracked on a GPU. Nothing here knows tori.
+"""The one-turn map of an Xsuite line in normalized coordinates, tracked on a GPU. Nothing here knows tori.
 
     physical = closed orbit + sqrt(emittance) W u,       u = (x, px, y, py)
 
@@ -57,15 +57,15 @@ def gpu_context(device):
     return xo.ContextCupy(device=device)
 
 
-def load(path, device=2, nemitt=2.5e-6, start=None, log=print):
-    """The map of the line in `path` on GPU `device` (numbered as in nvidia-smi), in beam sigmas of the normalized
-    emittance nemitt [m] (None: emittance 1), observed at the element `start` (None: the start of the line)."""
+def load(line, device=2, nemitt=2.5e-6, start=None, log=print):
+    """The map of the xt.Line `line` (a copy: the line itself is not changed) on GPU `device` (numbered as in
+    nvidia-smi), in beam sigmas of the normalized emittance nemitt [m] (None: emittance 1), observed at the element
+    `start` (None: the start of the line)."""
     import cupy as cp
-    import xtrack as xt
 
     # The line, its closed orbit (twiss) and the GPU tracker
     clock = time.perf_counter()
-    line = xt.Line.from_json(path)
+    line = line.copy()
     line.build_tracker()
     twiss = line.twiss4d()                  # the orbit at `start`: the guess of the closed orbit of the cycled line
     i = list(twiss.name).index(start) if start else 0
@@ -81,7 +81,7 @@ def load(path, device=2, nemitt=2.5e-6, start=None, log=print):
     line.discard_tracker()
     line.freeze_longitudinal(True)
     line.build_tracker(_context=gpu_context(device))
-    log(f'{Path(path).name}: {len(line.element_names)} elements, GPU tracker ready in '
+    log(f'{len(line.element_names)} elements, GPU tracker ready in '
         f'{time.perf_counter()-clock:.0f} s')
     templates = {}
 
@@ -159,6 +159,6 @@ def load(path, device=2, nemitt=2.5e-6, start=None, log=print):
         A = derivative(mapping, U, STEP, 2)
         return [[A[i, k].reshape(shape) for k in range(4)] for i in range(4)]
 
-    info = dict(line=Path(path).name, start=start, nemitt=nemitt, scale=float(scale), closed_orbit=co.tolist(),
+    info = dict(start=start, nemitt=nemitt, scale=float(scale), closed_orbit=co.tolist(),
                 W=W.tolist())             # x [m] = scale * W @ (normalized coordinates) + closed orbit
     return SimpleNamespace(one_turn=one_turn, jacobian=jacobian, tunes=tunes, noise=noise, device=device, info=info)

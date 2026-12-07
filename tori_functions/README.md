@@ -7,22 +7,21 @@ M(K(theta)) = K(theta + 2 pi Q). Its spectrum c holds the Fourier coefficients o
 How the files call each other:
 
 ```
-load (line.py)  ->  find_tori (launch.py)  ->  solve (solve.py)  ->  step (newton_step.py)  ->  fourier.py
-                            |
-                            v
-                        result dict  ->  plots.py, plots4d.py, detect.py, distortion.py
+find_tori (launch.py)  ->  load (line.py): the xt.Line as a one-turn map on the GPU
+          |
+          +->  solve (solve.py)  ->  step (newton_step.py)  ->  fourier.py
+          |
+          v
+      result dict
 ```
 
 | File | What it does |
 |---|---|
-| `line.py` | `load`: reads an Xsuite line, finds its closed orbit and normalizing matrix, builds the GPU tracker. Returns the one-turn map in normalized coordinates (beam sigmas, or unit coordinates) |
-| `launch.py` | `find_tori`: decide where the tori start (circles of the linear map), solve them, retry those not converged once from a converged neighbour, and return the result dict |
+| `line.py` | `load`: takes a copy of the Xsuite line, finds its closed orbit and normalizing matrix, builds the GPU tracker. Returns the one-turn map in normalized coordinates (beam sigmas, or unit coordinates) |
+| `launch.py` | `find_tori`: load the line, decide where the tori start (circles of the linear map), solve them, retry those not converged once from a converged neighbour, and return the result dict |
 | `solve.py` | the Newton loop: all the map calls, the stop rule (`um_limit`), which tori are converged or lost |
 | `newton_step.py` | one Newton step: the correction of the torus and of its tunes, harmonic by harmonic |
 | `fourier.py` | operations on functions of the angles by FFT: shift by 2 pi Q, derivative, band cut, spectrum, actions |
-| `detect.py` | which resonances n.Q = p every torus feels, from its spectrum |
-| `distortion.py` | the nonlinear distortion D of every torus: the power of its nonlinear harmonics over the linear one |
-| `plots.py`, `plots4d.py` | the figures (PNG and HTML), see [../README_tori.md](../README_tori.md) |
 
 ## The Newton step, in short
 
@@ -33,9 +32,13 @@ load (line.py)  ->  find_tori (launch.py)  ->  solve (solve.py)  ->  step (newto
 - A harmonic whose divisor is smaller than a threshold is left as it is (near a resonance it would blow up):
   `launch.RESONANCE` = 1e-5 for a tracked lattice, `launch.RESONANCE_ROUNDOFF` = 1e-3 for a map exact to round-off
   (Hénon).
-- The twist (how the tunes change with the actions) comes from the neighbouring tori of a lattice grid, at no extra
-  cost. Separate tori or points have no neighbours: the twist comes from the map by finite differences (a few more map
-  calls).
+- The twist (how the tunes change with the actions) comes from the nearest tori of the grid (`launch.nearest_pairs`),
+  at no extra cost (all tori keep their angle origins at zero, so neighbours line up). A torus without two
+  neighbours in independent directions, or whose error does not go down with that twist, takes it from the map by
+  finite differences (a few more map calls).
+- A torus through a point is solved like a torus at given actions, with its angle origins at zero; after every step
+  the angle phi of the point on the torus and the actions move so that K(phi) = point (`newton_step.aim`). At the end
+  the angles are shifted so that K(0) = point.
 - Tori on an axis (J_y = 0 or J_x = 0) have one angle; the plane at rest is corrected as a rotation by its linear tune.
 - A torus stops when a step moves it by less than `um_limit` (converged), when it loses a particle, or when its error
   grows larger than the torus (diverged). The last two keep their last torus and are marked not converged.
